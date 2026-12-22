@@ -50,8 +50,16 @@ def test_restaurants_menu_no_description_leak(client):
     all_res = client.get("/api/restaurants?city=all&user_city=Bengaluru", headers=headers).json()
     assert len(all_res["restaurants"]) == 120
     assert all_res["restaurants"][0]["city"] == "Bengaluru"
+    assert all_res["restaurants"][0]["is_open_now"] is True
+    closed_indices = [i for i, r in enumerate(all_res["restaurants"]) if not r["is_open_now"]]
+    open_indices = [i for i, r in enumerate(all_res["restaurants"]) if r["is_open_now"]]
+    assert max(open_indices) < min(closed_indices)
     assert all("description" not in r for r in all_res["restaurants"])
     assert "Biryani" in all_res["cuisines"]
+
+    all_dishes = client.get("/api/dishes?all=true&limit=24", headers=headers).json()
+    assert all_dishes["catalog_total"] == 3000
+    assert len(all_dishes["dishes"]) == 24
 
     biryani = client.get("/api/restaurants?city=all&cuisine=Biryani&user_city=Bengaluru", headers=headers).json()["restaurants"]
     assert len(biryani) > 0

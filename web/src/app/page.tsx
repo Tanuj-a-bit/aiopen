@@ -2,8 +2,8 @@
 
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
-import { Star, Clock, Sparkles, ShieldCheck, MapPin, ArrowRight, Search, LocateFixed, X } from "lucide-react";
-import { apiFetch, RestaurantSummary } from "@/lib/api";
+import { Star, Clock, Sparkles, ShieldCheck, MapPin, ArrowRight, Search, LocateFixed, X, Flame, Plus } from "lucide-react";
+import { apiFetch, DishItem, RestaurantSummary } from "@/lib/api";
 import { CATEGORIES, HERO_WIKI_TITLE } from "@/lib/photos";
 import { FoodPhoto } from "@/components/FoodPhoto";
 import { useApp } from "@/components/AppProvider";
@@ -12,8 +12,12 @@ const CITIES = ["Bengaluru", "Mumbai", "Delhi", "Hyderabad", "Chennai", "Pune"];
 const PAGE_SIZE = 12;
 
 export default function HomePage() {
-  const { city, setCity, coords, locationStatus, requestLocation, dismissLocationPrompt, setGenieOpen } = useApp();
+  const { user, city, setCity, coords, locationStatus, requestLocation, dismissLocationPrompt, updateCartQty, setGenieOpen } = useApp();
+  const [viewMode, setViewMode] = useState<"restaurants" | "dishes">("restaurants");
   const [restaurants, setRestaurants] = useState<RestaurantSummary[]>([]);
+  const [dishes, setDishes] = useState<(DishItem & { city?: string; is_open_now?: boolean; distance_km?: number | null; safe?: boolean; unsafe_reason?: string | null })[]>([]);
+  const [dishesTotal, setDishesTotal] = useState<number>(3000);
+  const [catalogDishesTotal, setCatalogDishesTotal] = useState<number>(3000);
   const [cuisines, setCuisines] = useState<string[]>(CATEGORIES);
   const [selectedCuisine, setSelectedCuisine] = useState<string>("");
   const [searchQuery, setSearchQuery] = useState<string>("");
@@ -22,6 +26,8 @@ export default function HomePage() {
   const [loading, setLoading] = useState(true);
   const [totalCount, setTotalCount] = useState<number>(120);
   const [visibleCount, setVisibleCount] = useState<number>(PAGE_SIZE);
+  const [addingId, setAddingId] = useState<string | null>(null);
+  const [dishErr, setDishErr] = useState<string>("");
 
   useEffect(() => {
     setVisibleCount(PAGE_SIZE);
@@ -37,17 +43,69 @@ export default function HomePage() {
     }
     if (selectedCuisine) params.set("cuisine", selectedCuisine);
     if (searchQuery.trim()) params.set("query", searchQuery.trim());
-    apiFetch<{ restaurants: RestaurantSummary[]; cuisines?: string[]; total?: number }>(
-      `/api/restaurants?${params.toString()}`
-    )
-      .then((d) => {
-        setRestaurants(d.restaurants || []);
-        if (d.cuisines?.length) setCuisines(d.cuisines);
-        if (typeof d.total === "number") setTotalCount(d.total);
-      })
-      .catch(() => setRestaurants([]))
-      .finally(() => setLoading(false));
-  }, [city, coords, selectedCuisine, searchQuery, openOnly, cityOnly]);
+
+    if (viewMode === "restaurants") {
+      apiFetch<{ restaurants: RestaurantSummary[]; cuisines?: string[]; total?: number }>(
+        `/api/restaurants?${params.toString()}`
+      )
+        .then((d) => {
+          setRestaurants(d.restaurants || []);
+          if (d.cuisines?.length) setCuisines(d.cuisines);
+          if (typeof d.total === "number") setTotalCount(d.total);
+        })
+        .catch(() => setRestaurants([]))
+        .finally(() => setLoading(false));
+    } else {
+      params.set("all", "true");
+      params.set("limit", String(PAGE_SIZE));
+      params.set("offset", "0");
+      apiFetch<{ dishes: any[]; total: number; catalog_total: number }>(
+        `/api/dishes?${params.toString()}`
+      )
+        .then((d) => {
+          setDishes(d.dishes || []);
+          setDishesTotal(d.total ?? 0);
+          setCatalogDishesTotal(d.catalog_total ?? 3000);
+        })
+        .catch(() => setDishes([]))
+        .finally(() => setLoading(false));
+    }
+  }, [viewMode, city, coords, selectedCuisine, searchQuery, openOnly, cityOnly]);
+
+  const loadMoreDishes = async () => {
+    const params = new URLSearchParams({
+      all: "true",
+      city: cityOnly ? city : "all",
+      user_city: city,
+      open_only: openOnly ? "true" : "false",
+      offset: String(dishes.length),
+      limit: String(PAGE_SIZE),
+    });
+    if (coords) {
+      params.set("lat", String(coords.lat));
+      params.set("lng", String(coords.lng));
+    }
+    if (selectedCuisine) params.set("cuisine", selectedCuisine);
+    if (searchQuery.trim()) params.set("query", searchQuery.trim());
+    const d = await apiFetch<{ dishes: any[] }>(`/api/dishes?${params.toString()}`);
+    setDishes((prev) => [...prev, ...(d.dishes || [])]);
+  };
+
+  const handleAddDish = async (dishId: string) => {
+    if (!user) {
+      window.location.href = "/login";
+      return;
+    }
+    setAddingId(dishId);
+    setDishErr("");
+    try {
+      await updateCartQty(dishId, 1);
+    } catch (e: any) {
+      setDishErr(e.message);
+    } finally {
+      setAddingId(null);
+    }
+  };
 
   const scrollToRestaurants = () => {
     document.getElementById("restaurants")?.scrollIntoView({ behavior: "smooth" });
@@ -212,17 +270,38 @@ export default function HomePage() {
         </div>
       </section>
 
-      {/* Restaurants */}
+      {/* Restaurants / All Dishes */}
       <section id="restaurants" className="py-8">
         <div className="mb-6 flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
           <div>
+            <div className="mb-3 inline-flex rounded-full border border-zinc-200 bg-zinc-100 p-1">
+              <button
+                onClick={() => setViewMode("restaurants")}
+                className={`rounded-full px-4 py-1.5 text-xs font-bold transition ${
+                  viewMode === "restaurants" ? "bg-white text-ink shadow-sm" : "text-zinc-600 hover:text-ink"
+                }`}
+              >
+                All restaurants ({totalCount})
+              </button>
+              <button
+                onClick={() => setViewMode("dishes")}
+                className={`rounded-full px-4 py-1.5 text-xs font-bold transition ${
+                  viewMode === "dishes" ? "bg-white text-ink shadow-sm" : "text-zinc-600 hover:text-ink"
+                }`}
+              >
+                All dishes ({catalogDishesTotal.toLocaleString()})
+              </button>
+            </div>
             <h2 className="text-2xl font-bold text-ink">
-              All restaurants{selectedCuisine ? ` · ${selectedCuisine}` : ""}
+              {viewMode === "restaurants" ? "All restaurants" : "All dishes"}
+              {selectedCuisine ? ` · ${selectedCuisine}` : ""}
             </h2>
             <p className="mt-1 text-sm text-muted">
               {loading
-                ? "Loading restaurants…"
-                : `Showing ${restaurants.length} of ${totalCount} restaurants · ordered nearest to ${city}`}
+                ? "Loading…"
+                : viewMode === "restaurants"
+                  ? `Showing ${Math.min(visibleCount, restaurants.length)} of ${restaurants.length} restaurants · open first, nearest to ${city}`
+                  : `Showing ${dishes.length} of ${dishesTotal.toLocaleString()} dishes · open first, nearest to ${city}`}
             </p>
           </div>
 
@@ -262,12 +341,105 @@ export default function HomePage() {
           </div>
         </div>
 
+        {dishErr && (
+          <div className="mb-4 rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+            {dishErr}
+          </div>
+        )}
+
         {loading ? (
           <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
             {[1, 2, 3, 4, 5, 6].map((i) => (
               <div key={i} className="h-64 animate-pulse rounded-3xl bg-zinc-100" />
             ))}
           </div>
+        ) : viewMode === "dishes" ? (
+          dishes.length === 0 ? (
+            <div className="rounded-3xl border border-zinc-100 bg-zinc-50 p-10 text-center">
+              <p className="text-sm font-medium text-muted">No dishes match your current filters.</p>
+              <button
+                onClick={() => {
+                  setSelectedCuisine("");
+                  setSearchQuery("");
+                  setOpenOnly(false);
+                  setCityOnly(false);
+                }}
+                className="mt-4 rounded-full bg-brand px-5 py-2 text-xs font-bold text-white"
+              >
+                Reset all filters
+              </button>
+            </div>
+          ) : (
+            <>
+              <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
+                {dishes.map((d) => {
+                  const canOrder = d.safe !== false && d.is_open_now !== false;
+                  return (
+                    <div
+                      key={d.dish_id}
+                      className={`group flex flex-col overflow-hidden rounded-3xl border bg-white shadow-card ${
+                        canOrder ? "border-zinc-100" : "border-zinc-200 opacity-80"
+                      }`}
+                    >
+                      <div className="relative">
+                        <FoodPhoto texts={[d.name, d.cuisine]} alt={d.name} className="h-40 w-full" />
+                        <span
+                          className={`absolute left-3 top-3 rounded-full px-2.5 py-0.5 text-[11px] font-bold shadow-sm ${
+                            d.is_open_now ? "bg-emerald-600 text-white" : "bg-zinc-800/85 text-white"
+                          }`}
+                        >
+                          {d.is_open_now ? "Open" : "Closed"}
+                        </span>
+                      </div>
+                      <div className="flex flex-1 flex-col p-4">
+                        <div className="flex items-start justify-between gap-2">
+                          <h3 className="text-sm font-bold text-ink">{d.name}</h3>
+                          <span className="shrink-0 text-sm font-extrabold text-ink">₹{d.price}</span>
+                        </div>
+                        <Link
+                          href={`/restaurant/${d.restaurant_id}`}
+                          className="mt-1 text-xs font-medium text-brand hover:underline"
+                        >
+                          {d.restaurant} · {d.city}
+                        </Link>
+                        <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-muted">
+                          <span className="inline-flex items-center gap-0.5">
+                            <Flame className="h-3 w-3 text-brand" /> Spice {d.spice_level}/5
+                          </span>
+                          <span>★ {d.rating}</span>
+                          <span>· {d.eta_minutes}m ({d.prep_minutes ?? 0}p + {d.travel_minutes ?? 0}t)</span>
+                        </div>
+                        {!canOrder && d.unsafe_reason && (
+                          <p className="mt-2 rounded-lg bg-red-50 px-2.5 py-1 text-[11px] font-medium text-red-700">
+                            {d.unsafe_reason}
+                          </p>
+                        )}
+                        <button
+                          onClick={() => handleAddDish(d.dish_id)}
+                          disabled={addingId === d.dish_id || !canOrder}
+                          className="mt-auto inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-brand-soft px-4 py-2.5 text-xs font-bold text-brand transition hover:bg-brand hover:text-white disabled:bg-zinc-100 disabled:text-zinc-400"
+                          style={{ marginTop: 14 }}
+                        >
+                          <Plus className="h-4 w-4" />
+                          {addingId === d.dish_id ? "Adding…" : canOrder ? "Add to cart" : "Unavailable"}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+              {dishes.length < dishesTotal && (
+                <div className="mt-8 flex justify-center">
+                  <button
+                    onClick={loadMoreDishes}
+                    className="rounded-full bg-ink px-6 py-3 text-sm font-bold text-white transition hover:bg-zinc-800"
+                  >
+                    Show more dishes ({dishesTotal - dishes.length} left)
+                  </button>
+                </div>
+              )}
+            </>
+          )
         ) : restaurants.length === 0 ? (
           <div className="rounded-3xl border border-zinc-100 bg-zinc-50 p-10 text-center">
             <p className="text-sm font-medium text-muted">No restaurants match your current filters.</p>

@@ -347,8 +347,27 @@ async def restaurant_menu(restaurant_id: str, request: Request):
 @app.get("/api/dishes")
 async def dishes(request: Request):
     try:
-        u = req_uid(request)
+        u = None
+        try:
+            u = req_uid(request)
+        except PermissionError:
+            u = None
         q = request.query_params
+        if q.get("all") == "true" or u is None:
+            return core.list_all_dishes(
+                uid=u,
+                city=q.get("city"),
+                cuisine=q.get("cuisine"),
+                query=q.get("query"),
+                open_only=q.get("open_only") == "true",
+                veg_only=q.get("veg_only") == "true",
+                max_price=int(q["max_price"]) if q.get("max_price") else None,
+                user_city=q.get("user_city"),
+                lat=float(q["lat"]) if q.get("lat") else None,
+                lng=float(q["lng"]) if q.get("lng") else None,
+                offset=int(q.get("offset", 0)),
+                limit=int(q.get("limit", 24)),
+            )
         return {"dishes": core.search(
             u, query=q.get("query"), cuisine=q.get("cuisine"),
             max_price=int(q["max_price"]) if q.get("max_price") else None,

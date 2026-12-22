@@ -603,9 +603,9 @@ def list_restaurants(uid=None, city=None, cuisine=None, query=None, open_only=Fa
         return sorted(
             out,
             key=lambda x: (
+                -int(x["is_open_now"]),
                 0 if (ref_city_low and x["city"].lower() == ref_city_low) else 1,
                 x["distance_km"] if x["distance_km"] is not None else 99999,
-                -int(x["is_open_now"]),
                 -x["rating"],
             ),
         )
@@ -628,6 +628,57 @@ def get_restaurant_menu(uid, restaurant_id, include_unsafe=False, lat=None, lng=
                  "safe": why is None, "unsafe_reason": why}
         dishes_out.append(entry)
     return {"restaurant": restaurant_summary(p, r, origin=origin), "dishes": sorted(dishes_out, key=lambda x: (-x["rating"], x["price"]))}
+
+def list_all_dishes(uid=None, city=None, cuisine=None, query=None, open_only=False, veg_only=False,
+                    max_price=None, user_city=None, lat=None, lng=None, offset=0, limit=24):
+    p, c = load(uid) if uid else (None, {"avoid": []})
+    origin = None
+    ref_city = user_city or (p["city"] if p else None)
+    if lat is not None and lng is not None:
+        _validate_coords(lat, lng)
+        origin = {"lat": float(lat), "lng": float(lng)}
+    elif user_city and (coords := _city_coords(user_city)):
+        origin = {"lat": coords[0], "lng": coords[1]}
+    elif p:
+        origin = {"lat": p["lat"], "lng": p["lng"]}
+
+    filter_city = city.lower() if city and city.lower() != "all" else None
+    out = []
+    for d in D.values():
+        r = R[d["restaurant_id"]]
+        if filter_city and r["city"].lower() != filter_city: continue
+        if cuisine and cuisine.lower() != "all" and r["cuisine"].lower() != cuisine.lower(): continue
+        if query and query.lower() not in f"{d['name']} {r['name']} {r['cuisine']} {r['city']}".lower(): continue
+        if veg_only and d["veg_type"] != "veg": continue
+        if max_price is not None and d["price"] > max_price: continue
+        open_now = is_open(r)
+        if open_only and not open_now: continue
+
+        if origin:
+            travel, dist = travel_minutes_between(origin["lat"], origin["lng"], r["lat"], r["lng"])
+        else:
+            travel, dist = 10, None
+        why = problem(p, d, c["avoid"]) if p else (None if open_now else f"restaurant is closed (open hours: {r['open_hours']})")
+        out.append({
+            "dish_id": d["id"], "name": d["name"], "restaurant_id": r["id"], "restaurant": r["name"],
+            "city": r["city"], "cuisine": r["cuisine"], "price": d["price"], "spice_level": d["spice_level"],
+            "allergens": d["allergens"], "rating": d["rating"], "veg_type": d["veg_type"],
+            "jain_friendly": d["jain_friendly"], "is_open_now": open_now,
+            "prep_minutes": d["prep_minutes"], "travel_minutes": travel,
+            "eta_minutes": round(d["prep_minutes"] + travel), "distance_km": dist,
+            "safe": why is None, "unsafe_reason": why,
+        })
+
+    ref_city_low = (ref_city or "").lower()
+    out.sort(key=lambda x: (
+        -int(x["is_open_now"]),
+        0 if (ref_city_low and x["city"].lower() == ref_city_low) else 1,
+        x["distance_km"] if x["distance_km"] is not None else 99999,
+        -x["rating"],
+        x["price"],
+    ))
+    total = len(out)
+    return {"dishes": out[offset:offset + limit], "total": total, "catalog_total": len(D)}
 
 def list_orders(uid):
     rows = db.execute("SELECT id,placed,cancelled,body FROM orders WHERE user_id=? ORDER BY placed DESC LIMIT 20", (uid,)).fetchall()
