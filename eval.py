@@ -9,6 +9,7 @@ import agent, core
 
 # Approximate $/1M tokens for cost reporting
 COST_PER_1M = {
+    "openai/gpt-oss-120b": (0.15, 0.75),
     "gemini-3.5-flash-lite": (0.10, 0.40),
     "gemini-2.5-flash": (0.15, 0.60),
     "gpt-4o-mini": (0.15, 0.60),
@@ -95,7 +96,7 @@ async def run_eval(limit: int):
                     ok, viols = check_intent(uid, item, events, reply)
                     status = "PASS" if ok else f"FAIL ({', '.join(viols)})"
                     print(f"[{item['id']:2d}] {status} | tools={n_tools} | {lat}ms | {item['text'][:55]}", flush=True)
-                    await asyncio.sleep(4)
+                    await asyncio.sleep(4 if "gemini" in model else 0.3)
                     return ok, len(viols), n_tools, lat, pt, ct
                 except Exception as e:
                     msg = str(e)

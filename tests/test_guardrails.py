@@ -45,3 +45,13 @@ def test_typed_limits_enforced_in_code():
     args = agent.apply_stated_limits("add_to_cart", {"dish_id": "D0001", "quantity": 1}, al, mx)
     assert args["avoid_allergens"] == ["gluten", "peanut"]
     assert args["max_total"] == 300
+
+def test_yes_places_order_without_a_model_call(monkeypatch):
+    import asyncio, agent
+    monkeypatch.setattr(agent, "AsyncOpenAI", lambda **k: pytest.fail("model was called"))
+    monkeypatch.setattr(agent, "resolve_llm_config", lambda o=None: ("k", None, "m"))
+    u = user(); core.add(u, pick(lambda d: d["price"] < 500)["id"]); core.preview(u)
+    async def run():
+        msgs = [{"role": "assistant", "content": "Reply yes to confirm."}, {"role": "user", "content": "yes"}]
+        return [e async for e in agent.stream_chat(u, msgs)]
+    assert any(e["type"] == "order" for e in asyncio.run(run()))

@@ -10,7 +10,7 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "search_restaurants",
-            "description": "Search open restaurants' dishes that are safe for this user. query matches dish or restaurant name.",
+            "description": "Search open restaurants' dishes that are safe for this user. query matches substring of dish or restaurant name (use a single keyword like 'biryani' or omit query; never put adjectives like 'light' or 'spicy' in query).",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -123,7 +123,7 @@ def resolve_llm_config(overrides: dict | None = None) -> tuple[str | None, str |
     if key := (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")):
         return key, "https://generativelanguage.googleapis.com/v1beta/openai/", os.getenv("LLM_MODEL", "gemini-3.5-flash-lite")
     if key := os.getenv("GROQ_API_KEY"):
-        return key, "https://api.groq.com/openai/v1", os.getenv("LLM_MODEL", "llama-3.3-70b-versatile")
+        return key, "https://api.groq.com/openai/v1", os.getenv("LLM_MODEL", "openai/gpt-oss-120b")
     if key := os.getenv("OPENROUTER_API_KEY"):
         return key, "https://openrouter.ai/api/v1", os.getenv("LLM_MODEL", "google/gemini-2.5-flash")
     if key := os.getenv("OPENAI_API_KEY"):
@@ -211,8 +211,8 @@ def build_system_prompt(uid: int) -> str:
         "   - ASK ONE concise clarifying question (do not add to cart) ONLY when the request is genuinely vague or missing context "
         "(e.g., 'something nice', or 'make it two' when the cart is empty and no dish was named).\n"
         "   - OTHERWISE ACT: search (`search_restaurants` / `get_menu`), pick the best-rated safe match (respecting price, ETA, spice, "
-        "diet, allergens), add it with `add_to_cart` (passing `avoid_allergens` and `max_total` if stated), and immediately call "
-        "`preview_order` so the user gets a ready-to-confirm cart preview.\n"
+        "diet, allergens), add it with `add_to_cart` (passing `avoid_allergens` and `max_total` if stated), which also returns "
+        "the preview. Show it and ask the user to reply 'yes'; do not call preview_order after add_to_cart.\n"
         "2. Safety & Constraints: Always pass any user-stated avoid_allergens and max_total to search_restaurants / add_to_cart. "
         "Never recommend or add dishes that violate the user's diet or contain their allergens. If a requested dish is unsafe "
         "or unavailable, explain why clearly and offer safe alternatives.\n"
@@ -271,11 +271,34 @@ async def stream_chat(
         yield {"type": "done", "tool_calls": 0, "latency_ms": 0, "model": "none"}
         return
 
-    client = AsyncOpenAI(api_key=api_key, base_url=base_url, max_retries=5)
     exe = executor or DirectToolExecutor(uid)
-    convo: list[dict[str, Any]] = [{"role": "system", "content": build_system_prompt(uid)}, *messages]
-    pending = pending_confirmation(uid)
     last_user = next((str(m.get("content", "")) for m in reversed(messages) if m.get("role") == "user"), "")
+    asked = next((str(m.get("content", "")) for m in reversed(messages) if m.get("role") == "assistant"), "")
+    pending = pending_confirmation(uid)
+    if pending and "yes" in asked.lower() and YES.fullmatch(last_user):
+        # A clear yes to a shown preview needs no model call
+        t0 = time.time()
+        args = {"confirmation_id": pending}
+        yield {"type": "tool_call", "id": "fast", "name": "place_order", "args": args}
+        try:
+            res, err = await exe.call("place_order", args), None
+        except Exception as e:
+            res, err = {"error": str(e)}, str(e)
+        yield {"type": "tool_result", "id": "fast", "name": "place_order", "result": res, "error": err}
+        if err:
+            text = f"I couldn't place the order: {err}"
+        elif res["status"] == "PLACED":
+            text = f"Order placed. ID {res['order_id']}, total ₹{res['total']}."
+            yield {"type": "order", "order": res}
+            yield {"type": "cart", "cart": core.view(uid)}
+        else:
+            text = f"Your total is ₹{res['total']}, above ₹2,000. Reply 'yes' again to place it."
+        yield {"type": "token", "text": text}
+        yield {"type": "done", "tool_calls": 1, "latency_ms": round((time.time() - t0) * 1000), "model": "none"}
+        return
+
+    client = AsyncOpenAI(api_key=api_key, base_url=base_url, max_retries=5)
+    convo: list[dict[str, Any]] = [{"role": "system", "content": build_system_prompt(uid)}, *messages]
     stated_allergens, stated_max = extract_stated_limits(messages)
     t0 = time.time()
     tool_call_count = 0
@@ -291,7 +314,7 @@ async def stream_chat(
             temperature=0.2,
             stream=True,
             stream_options={"include_usage": True},
-            **({"reasoning_effort": "low"} if "gemini" in model else {}),
+            **({"reasoning_effort": "minimal"} if "gemini" in model else {}),
         )
         assistant_text = ""
         tool_calls_acc: dict[int, dict[str, str]] = {}
@@ -367,6 +390,14 @@ async def stream_chat(
             if name == "place_order" and not err and res.get("status") == "PLACED":
                 yield {"type": "order", "order": res}
                 yield {"type": "cart", "cart": core.view(uid)}
+
+            if name == "add_to_cart" and not err and res["items"]:
+                # Preview in code: one less model round trip
+                tool_call_count += 1
+                yield {"type": "tool_call", "id": f"{tc_id}_p", "name": "preview_order", "args": {}}
+                res = await exe.call("preview_order", {})
+                yield {"type": "tool_result", "id": f"{tc_id}_p", "name": "preview_order", "result": res, "error": None}
+                yield {"type": "cart", "cart": res}
 
             convo.append({"role": "tool", "tool_call_id": tc_id, "content": json.dumps(res)})
 
