@@ -2,6 +2,10 @@
 
 AI food-ordering commerce backend, remote Streamable HTTP **MCP server** (`/mcp`), and **Genie** streaming web agent (`/`).
 
+- **Live App**: https://aiopen-gwnx.onrender.com
+- **Health Check**: https://aiopen-gwnx.onrender.com/api/health
+- **MCP Endpoint**: `https://aiopen-gwnx.onrender.com/mcp` (Streamable HTTP, `Authorization: Bearer <token>`)
+
 ## Quickstart
 
 ```bash

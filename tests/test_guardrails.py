@@ -55,3 +55,8 @@ def test_yes_places_order_without_a_model_call(monkeypatch):
         msgs = [{"role": "assistant", "content": "Reply yes to confirm."}, {"role": "user", "content": "yes"}]
         return [e async for e in agent.stream_chat(u, msgs)]
     assert any(e["type"] == "order" for e in asyncio.run(run()))
+
+def test_browser_cannot_choose_arbitrary_llm_address():
+    import agent
+    with pytest.raises(ValueError): agent.resolve_llm_config({"api_key": "k", "base_url": "http://169.254.169.254/"})
+    assert agent.resolve_llm_config({"api_key": "k", "base_url": "https://api.groq.com/openai/v1/"})[0] == "k"

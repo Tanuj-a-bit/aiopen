@@ -114,9 +114,19 @@ TOOLS = [
     },
 ]
 
+ALLOWED_BASE_URLS = {
+    "https://generativelanguage.googleapis.com/v1beta/openai",
+    "https://api.groq.com/openai/v1",
+    "https://openrouter.ai/api/v1",
+    "https://api.openai.com/v1",
+}
+
 def resolve_llm_config(overrides: dict | None = None) -> tuple[str | None, str | None, str]:
     ov = overrides or {}
     if ov.get("api_key"):
+        base = (ov.get("base_url") or "").rstrip("/")
+        if base and base not in ALLOWED_BASE_URLS:  # never call an arbitrary address for a browser
+            raise ValueError("Unsupported base URL")
         return ov["api_key"], ov.get("base_url") or None, ov.get("model") or "gemini-3.5-flash-lite"
     if os.getenv("LLM_API_KEY"):
         return os.getenv("LLM_API_KEY"), os.getenv("LLM_BASE_URL") or None, os.getenv("LLM_MODEL", "gpt-4o-mini")
@@ -261,7 +271,12 @@ async def stream_chat(
     executor: Any = None,
     max_steps: int = 8,
 ) -> AsyncIterator[dict[str, Any]]:
-    api_key, base_url, model = resolve_llm_config(llm_overrides)
+    try:
+        api_key, base_url, model = resolve_llm_config(llm_overrides)
+    except ValueError as e:
+        yield {"type": "token", "text": str(e)}
+        yield {"type": "done", "tool_calls": 0, "latency_ms": 0, "model": "none"}
+        return
     if not api_key:
         yield {
             "type": "token",
