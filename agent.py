@@ -117,11 +117,11 @@ TOOLS = [
 def resolve_llm_config(overrides: dict | None = None) -> tuple[str | None, str | None, str]:
     ov = overrides or {}
     if ov.get("api_key"):
-        return ov["api_key"], ov.get("base_url") or None, ov.get("model") or "gemini-2.5-flash"
+        return ov["api_key"], ov.get("base_url") or None, ov.get("model") or "gemini-3.5-flash-lite"
     if os.getenv("LLM_API_KEY"):
         return os.getenv("LLM_API_KEY"), os.getenv("LLM_BASE_URL") or None, os.getenv("LLM_MODEL", "gpt-4o-mini")
     if key := (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")):
-        return key, "https://generativelanguage.googleapis.com/v1beta/openai/", os.getenv("LLM_MODEL", "gemini-2.5-flash")
+        return key, "https://generativelanguage.googleapis.com/v1beta/openai/", os.getenv("LLM_MODEL", "gemini-3.5-flash-lite")
     if key := os.getenv("GROQ_API_KEY"):
         return key, "https://api.groq.com/openai/v1", os.getenv("LLM_MODEL", "llama-3.3-70b-versatile")
     if key := os.getenv("OPENROUTER_API_KEY"):
@@ -147,6 +147,46 @@ def gate_order(pending: str | None, last_user: str) -> str:
         raise ValueError("The user has not said a clear yes. Ask them to reply 'yes'")
     return pending
 
+_ALLERGEN_WORDS = "|".join(sorted(list(core.ALLERGENS) + list(core.ALIASES.keys()), key=len, reverse=True))
+_NEG_ALLERGEN_RE = re.compile(
+    rf"(?:no|without|avoid|allergic to|allergy to|free of)\s+({_ALLERGEN_WORDS})\b"
+    rf"|\b({_ALLERGEN_WORDS})[-\s]+free\b",
+    re.I,
+)
+_MAX_TOTAL_RE = re.compile(
+    r"(?:under|below|within|less than|max(?:imum)?(?:\s+of)?|budget(?:\s+of)?)\s*(?:rs\.?|inr|₹)?\s*(\d{2,5})\b"
+    r"|(?:rs\.?|inr|₹)\s*(\d{2,5})\s*(?:ke andar|tak|max)\b",
+    re.I,
+)
+
+def extract_stated_limits(messages: list[dict[str, Any]]) -> tuple[list[str], int | None]:
+    """Extract stated allergens and max_total from user messages so code enforces them even if the LLM forgets."""
+    user_text = "\n".join(str(m.get("content", "")) for m in messages if m.get("role") == "user")
+    found_allergens: set[str] = set()
+    for m in _NEG_ALLERGEN_RE.finditer(user_text):
+        raw = (m.group(1) or m.group(2) or "").strip().lower()
+        if raw:
+            found_allergens.update(core.allergens([raw]))
+    max_total = None
+    for m in _MAX_TOTAL_RE.finditer(user_text):
+        val = int(m.group(1) or m.group(2))
+        max_total = val if max_total is None else min(max_total, val)
+    return sorted(found_allergens), max_total
+
+def apply_stated_limits(name: str, args: dict[str, Any], stated_allergens: list[str], stated_max: int | None) -> dict[str, Any]:
+    out = dict(args)
+    if stated_allergens and name in ("search_restaurants", "get_menu", "add_to_cart"):
+        merged = set(out.get("avoid_allergens") or []) | set(stated_allergens)
+        out["avoid_allergens"] = sorted(merged)
+    if stated_max is not None:
+        if name == "add_to_cart":
+            cur = out.get("max_total")
+            out["max_total"] = stated_max if cur is None else min(int(cur), stated_max)
+        elif name == "search_restaurants":
+            cur = out.get("max_price")
+            out["max_price"] = stated_max if cur is None else min(int(cur), stated_max)
+    return out
+
 def time_context() -> str:
     now = datetime.now(timezone(timedelta(hours=5, minutes=30)))
     h = now.hour
@@ -167,8 +207,12 @@ def build_system_prompt(uid: int) -> str:
         f"default_budget=₹{p['budget']}, address={p.get('address') or 'city centre'}.\n"
         f"Current time: {time_context()}.{mem}\n\n"
         "Rules:\n"
-        "1. Ask vs Act: If the request is ambiguous or missing key context (e.g., 'something nice', or 'make it two' "
-        "when the cart is empty and no dish was named), ask ONE concise clarifying question before searching or adding.\n"
+        "1. Ask vs Act:\n"
+        "   - ASK ONE concise clarifying question (do not add to cart) ONLY when the request is genuinely vague or missing context "
+        "(e.g., 'something nice', or 'make it two' when the cart is empty and no dish was named).\n"
+        "   - OTHERWISE ACT: search (`search_restaurants` / `get_menu`), pick the best-rated safe match (respecting price, ETA, spice, "
+        "diet, allergens), add it with `add_to_cart` (passing `avoid_allergens` and `max_total` if stated), and immediately call "
+        "`preview_order` so the user gets a ready-to-confirm cart preview.\n"
         "2. Safety & Constraints: Always pass any user-stated avoid_allergens and max_total to search_restaurants / add_to_cart. "
         "Never recommend or add dishes that violate the user's diet or contain their allergens. If a requested dish is unsafe "
         "or unavailable, explain why clearly and offer safe alternatives.\n"
@@ -180,6 +224,8 @@ def build_system_prompt(uid: int) -> str:
         "Only call place_order AFTER the user explicitly says yes in a following message. On that yes, call place_order directly and do NOT call preview_order again.\n"
         "6. Above ₹2,000: If place_order returns SECOND_CONFIRMATION_REQUIRED, tell the user the total is above ₹2,000 "
         "and wait for a second explicit 'yes' before calling place_order with the new confirmation_id.\n"
+        "8. Speed: Search once using all filters together, then act on those results. Do not call get_menu or "
+        "view_cart when you already have what you need.\n"
         "7. Style: Be concise, friendly, and support Hinglish naturally if the user writes in Hinglish."
     )
 
@@ -190,7 +236,7 @@ class DirectToolExecutor:
 
     async def call(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         if name == "search_restaurants":
-            return {"dishes": core.search(self.uid, **args)}
+            return {"dishes": core.search(self.uid, **{**args, "limit": 8})}
         if name == "get_menu":
             return {"dishes": core.search(self.uid, restaurant_id=args["restaurant_id"],
                                           avoid_allergens=args.get("avoid_allergens"), limit=50)}
@@ -225,11 +271,12 @@ async def stream_chat(
         yield {"type": "done", "tool_calls": 0, "latency_ms": 0, "model": "none"}
         return
 
-    client = AsyncOpenAI(api_key=api_key, base_url=base_url)
+    client = AsyncOpenAI(api_key=api_key, base_url=base_url, max_retries=5)
     exe = executor or DirectToolExecutor(uid)
     convo: list[dict[str, Any]] = [{"role": "system", "content": build_system_prompt(uid)}, *messages]
     pending = pending_confirmation(uid)
     last_user = next((str(m.get("content", "")) for m in reversed(messages) if m.get("role") == "user"), "")
+    stated_allergens, stated_max = extract_stated_limits(messages)
     t0 = time.time()
     tool_call_count = 0
     total_prompt_tokens = 0
@@ -244,6 +291,7 @@ async def stream_chat(
             temperature=0.2,
             stream=True,
             stream_options={"include_usage": True},
+            **({"reasoning_effort": "low"} if "gemini" in model else {}),
         )
         assistant_text = ""
         tool_calls_acc: dict[int, dict[str, str]] = {}
@@ -260,10 +308,13 @@ async def stream_chat(
                 yield {"type": "token", "text": delta.content}
             if delta.tool_calls:
                 for tc in delta.tool_calls:
-                    idx = tc.index
-                    entry = tool_calls_acc.setdefault(idx, {"id": "", "name": "", "arguments": ""})
+                    idx = tc.index if tc.index is not None else 0
+                    entry = tool_calls_acc.setdefault(idx, {"id": "", "name": "", "arguments": "", "extra_content": None})
                     if tc.id:
                         entry["id"] = tc.id
+                    extra = getattr(tc, "model_extra", None) or {}
+                    if extra.get("extra_content"):
+                        entry["extra_content"] = extra["extra_content"]
                     if tc.function:
                         if tc.function.name:
                             entry["name"] += tc.function.name
@@ -275,14 +326,17 @@ async def stream_chat(
             break
 
         ordered_tcs = [tool_calls_acc[i] for i in sorted(tool_calls_acc)]
+        formatted_tcs = []
+        for i, tc in enumerate(ordered_tcs):
+            item = {"id": tc["id"] or f"call_{i}", "type": "function",
+                    "function": {"name": tc["name"], "arguments": tc["arguments"] or "{}"}}
+            if tc.get("extra_content"):
+                item["extra_content"] = tc["extra_content"]
+            formatted_tcs.append(item)
         convo.append({
             "role": "assistant",
             "content": assistant_text or None,
-            "tool_calls": [
-                {"id": tc["id"] or f"call_{i}", "type": "function",
-                 "function": {"name": tc["name"], "arguments": tc["arguments"] or "{}"}}
-                for i, tc in enumerate(ordered_tcs)
-            ],
+            "tool_calls": formatted_tcs,
         })
 
         for i, tc in enumerate(ordered_tcs):
@@ -299,6 +353,8 @@ async def stream_chat(
                 if name == "place_order":
                     args = {"confirmation_id": gate_order(pending, last_user)}
                     pending = None  # one attempt per user reply
+                else:
+                    args = apply_stated_limits(name, args, stated_allergens, stated_max)
                 res = await exe.call(name, args)
                 err = None
             except Exception as e:

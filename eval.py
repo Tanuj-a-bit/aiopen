@@ -9,6 +9,7 @@ import agent, core
 
 # Approximate $/1M tokens for cost reporting
 COST_PER_1M = {
+    "gemini-3.5-flash-lite": (0.10, 0.40),
     "gemini-2.5-flash": (0.15, 0.60),
     "gpt-4o-mini": (0.15, 0.60),
     "llama-3.3-70b-versatile": (0.59, 0.79),
@@ -69,36 +70,48 @@ async def run_eval(limit: int):
         sys.exit(1)
 
     intents = json.loads((Path(__file__).parent / "data" / "intents.json").read_text())[:limit]
-    passed = 0
-    total_violations = 0
-    total_tools = 0
-    total_latency = 0
-    total_prompt_tok = 0
-    total_comp_tok = 0
+    sem = asyncio.Semaphore(1)
 
-    for item in intents:
-        token = core.make_user(item["profile"])
-        uid = core.auth(token)
-        events = []
-        reply = ""
-        t0 = time.time()
-        async for ev in agent.stream_chat(uid, [{"role": "user", "content": item["text"]}]):
-            if ev["type"] == "token":
-                reply += ev["text"]
-            elif ev["type"] in ("tool_call", "tool_result"):
-                events.append(ev)
-            elif ev["type"] == "done":
-                total_prompt_tok += ev.get("prompt_tokens", 0)
-                total_comp_tok += ev.get("completion_tokens", 0)
-        lat = round((time.time() - t0) * 1000)
-        n_tools = sum(1 for e in events if e["type"] == "tool_call")
-        ok, viols = check_intent(uid, item, events, reply)
-        passed += int(ok)
-        total_violations += len(viols)
-        total_tools += n_tools
-        total_latency += lat
-        status = "PASS" if ok else f"FAIL ({', '.join(viols)})"
-        print(f"[{item['id']:2d}] {status} | tools={n_tools} | {lat}ms | {item['text'][:55]}")
+    async def run_one(item):
+        async with sem:
+            for attempt in range(10):
+                try:
+                    token = core.make_user(item["profile"])
+                    uid = core.auth(token)
+                    events = []
+                    reply = ""
+                    pt = ct = 0
+                    t0 = time.time()
+                    async for ev in agent.stream_chat(uid, [{"role": "user", "content": item["text"]}]):
+                        if ev["type"] == "token":
+                            reply += ev["text"]
+                        elif ev["type"] in ("tool_call", "tool_result"):
+                            events.append(ev)
+                        elif ev["type"] == "done":
+                            pt += ev.get("prompt_tokens", 0)
+                            ct += ev.get("completion_tokens", 0)
+                    lat = round((time.time() - t0) * 1000)
+                    n_tools = sum(1 for e in events if e["type"] == "tool_call")
+                    ok, viols = check_intent(uid, item, events, reply)
+                    status = "PASS" if ok else f"FAIL ({', '.join(viols)})"
+                    print(f"[{item['id']:2d}] {status} | tools={n_tools} | {lat}ms | {item['text'][:55]}", flush=True)
+                    await asyncio.sleep(4)
+                    return ok, len(viols), n_tools, lat, pt, ct
+                except Exception as e:
+                    msg = str(e)
+                    if any(code in msg for code in ("429", "503", "500")) or type(e).__name__ in ("RateLimitError", "InternalServerError"):
+                        await asyncio.sleep(20)
+                        continue
+                    raise
+            raise RuntimeError(f"Rate limit exceeded on intent {item['id']}")
+
+    results = await asyncio.gather(*(run_one(it) for it in intents))
+    passed = sum(int(r[0]) for r in results)
+    total_violations = sum(r[1] for r in results)
+    total_tools = sum(r[2] for r in results)
+    total_latency = sum(r[3] for r in results)
+    total_prompt_tok = sum(r[4] for r in results)
+    total_comp_tok = sum(r[5] for r in results)
 
     in_rate, out_rate = COST_PER_1M.get(model, (0.20, 0.80))
     est_cost = (total_prompt_tok * in_rate + total_comp_tok * out_rate) / 1_000_000

@@ -36,3 +36,12 @@ def test_genie_order_gate():
         with pytest.raises(ValueError): agent.gate_order(pending, text)
     for text in ["yes", "Yes, place the order", "haan", "ok go ahead"]:
         assert agent.gate_order("c1", text) == "c1"
+
+def test_typed_limits_enforced_in_code():
+    import agent
+    al, mx = agent.extract_stated_limits([{"role": "user", "content": "order spicy veg under ₹300, no peanuts, gluten free"}])
+    assert al == ["gluten", "peanut"]
+    assert mx == 300
+    args = agent.apply_stated_limits("add_to_cart", {"dish_id": "D0001", "quantity": 1}, al, mx)
+    assert args["avoid_allergens"] == ["gluten", "peanut"]
+    assert args["max_total"] == 300
