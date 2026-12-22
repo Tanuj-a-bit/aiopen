@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
-import { Star, Clock, Sparkles, ShieldCheck, MapPin, ArrowRight } from "lucide-react";
+import { Star, Clock, Sparkles, ShieldCheck, MapPin, ArrowRight, Search } from "lucide-react";
 import { apiFetch, RestaurantSummary } from "@/lib/api";
 import { CATEGORIES, HERO_WIKI_TITLE } from "@/lib/photos";
 import { FoodPhoto } from "@/components/FoodPhoto";
@@ -13,18 +13,34 @@ const CITIES = ["Bengaluru", "Mumbai", "Delhi", "Hyderabad", "Chennai", "Pune"];
 export default function HomePage() {
   const { city, setCity, setGenieOpen } = useApp();
   const [restaurants, setRestaurants] = useState<RestaurantSummary[]>([]);
-  const [selectedCategory, setSelectedCategory] = useState<string>("");
+  const [cuisines, setCuisines] = useState<string[]>(CATEGORIES);
+  const [selectedCuisine, setSelectedCuisine] = useState<string>("");
+  const [searchQuery, setSearchQuery] = useState<string>("");
+  const [openOnly, setOpenOnly] = useState<boolean>(false);
+  const [cityOnly, setCityOnly] = useState<boolean>(false);
   const [loading, setLoading] = useState(true);
+  const [totalCount, setTotalCount] = useState<number>(120);
 
   useEffect(() => {
     setLoading(true);
-    const params = new URLSearchParams({ city, open_only: "true" });
-    if (selectedCategory) params.set("cuisine", selectedCategory);
-    apiFetch<{ restaurants: RestaurantSummary[] }>(`/api/restaurants?${params.toString()}`)
-      .then((d) => setRestaurants(d.restaurants || []))
+    const params = new URLSearchParams({
+      city: cityOnly ? city : "all",
+      user_city: city,
+      open_only: openOnly ? "true" : "false",
+    });
+    if (selectedCuisine) params.set("cuisine", selectedCuisine);
+    if (searchQuery.trim()) params.set("query", searchQuery.trim());
+    apiFetch<{ restaurants: RestaurantSummary[]; cuisines?: string[]; total?: number }>(
+      `/api/restaurants?${params.toString()}`
+    )
+      .then((d) => {
+        setRestaurants(d.restaurants || []);
+        if (d.cuisines?.length) setCuisines(d.cuisines);
+        if (typeof d.total === "number") setTotalCount(d.total);
+      })
       .catch(() => setRestaurants([]))
       .finally(() => setLoading(false));
-  }, [city, selectedCategory]);
+  }, [city, selectedCuisine, searchQuery, openOnly, cityOnly]);
 
   const scrollToRestaurants = () => {
     document.getElementById("restaurants")?.scrollIntoView({ behavior: "smooth" });
@@ -42,8 +58,8 @@ export default function HomePage() {
             Good food, ordered safely in seconds.
           </h1>
           <p className="max-w-md text-base leading-relaxed text-muted">
-            Explore 120 restaurants across 6 Indian cities. Browse menus or ask Genie to find
-            dishes that respect your diet, allergens, and budget.
+            Explore all {totalCount} restaurants across 6 Indian cities, ordered by distance from your location.
+            Browse menus or ask Genie for safe dishes that fit your diet and budget.
           </p>
 
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
@@ -51,10 +67,7 @@ export default function HomePage() {
               <MapPin className="h-4 w-4 shrink-0 text-brand" />
               <select
                 value={city}
-                onChange={(e) => {
-                  setCity(e.target.value);
-                  setSelectedCategory("");
-                }}
+                onChange={(e) => setCity(e.target.value)}
                 aria-label="Select city"
                 className="bg-transparent text-sm font-semibold text-ink outline-none"
               >
@@ -83,26 +96,45 @@ export default function HomePage() {
         </div>
       </section>
 
-      {/* Categories */}
+      {/* Categories / Cuisines */}
       <section className="py-6">
         <div className="mb-4 flex items-center justify-between">
-          <h2 className="text-xl font-bold text-ink">Browse by craving</h2>
-          {selectedCategory && (
+          <h2 className="text-xl font-bold text-ink">Browse by cuisine</h2>
+          {selectedCuisine && (
             <button
-              onClick={() => setSelectedCategory("")}
+              onClick={() => setSelectedCuisine("")}
               className="text-xs font-semibold text-brand hover:underline"
             >
-              Clear filter
+              Show all cuisines
             </button>
           )}
         </div>
         <div className="no-scrollbar flex gap-4 overflow-x-auto pb-2">
-          {CATEGORIES.map((cat) => {
-            const active = selectedCategory === cat;
+          <button
+            onClick={() => setSelectedCuisine("")}
+            className="group flex shrink-0 flex-col items-center gap-2"
+          >
+            <div
+              className={`rounded-full p-1 transition ${
+                !selectedCuisine ? "ring-2 ring-brand ring-offset-2" : "ring-1 ring-zinc-100"
+              }`}
+            >
+              <FoodPhoto
+                texts={[HERO_WIKI_TITLE]}
+                alt="All cuisines"
+                className="h-20 w-20 rounded-full sm:h-24 sm:w-24"
+              />
+            </div>
+            <span className={`text-xs font-semibold ${!selectedCuisine ? "text-brand" : "text-zinc-700"}`}>
+              All
+            </span>
+          </button>
+          {cuisines.map((cuisine) => {
+            const active = selectedCuisine === cuisine;
             return (
               <button
-                key={cat}
-                onClick={() => setSelectedCategory(active ? "" : cat)}
+                key={cuisine}
+                onClick={() => setSelectedCuisine(active ? "" : cuisine)}
                 className="group flex shrink-0 flex-col items-center gap-2"
               >
                 <div
@@ -111,13 +143,13 @@ export default function HomePage() {
                   }`}
                 >
                   <FoodPhoto
-                    texts={[cat]}
-                    alt={cat}
+                    texts={[cuisine]}
+                    alt={cuisine}
                     className="h-20 w-20 rounded-full sm:h-24 sm:w-24"
                   />
                 </div>
                 <span className={`text-xs font-semibold ${active ? "text-brand" : "text-zinc-700"}`}>
-                  {cat}
+                  {cuisine}
                 </span>
               </button>
             );
@@ -127,15 +159,51 @@ export default function HomePage() {
 
       {/* Restaurants */}
       <section id="restaurants" className="py-8">
-        <div className="mb-6 flex items-end justify-between">
+        <div className="mb-6 flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
           <div>
             <h2 className="text-2xl font-bold text-ink">
-              Open in {city}
-              {selectedCategory ? ` · ${selectedCategory}` : ""}
+              All restaurants{selectedCuisine ? ` · ${selectedCuisine}` : ""}
             </h2>
             <p className="mt-1 text-sm text-muted">
-              {loading ? "Loading restaurants…" : `${restaurants.length} restaurants open right now`}
+              {loading
+                ? "Loading restaurants…"
+                : `Showing ${restaurants.length} of ${totalCount} restaurants · ordered nearest to ${city}`}
             </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="flex items-center gap-2 rounded-full border border-zinc-200 bg-white px-3.5 py-2">
+              <Search className="h-4 w-4 text-zinc-400" />
+              <input
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search name, cuisine, city…"
+                aria-label="Search restaurants"
+                className="w-44 bg-transparent text-xs font-medium text-ink outline-none placeholder:text-zinc-400"
+              />
+            </div>
+
+            <button
+              onClick={() => setOpenOnly((v) => !v)}
+              className={`rounded-full border px-3.5 py-2 text-xs font-semibold transition ${
+                openOnly
+                  ? "border-brand bg-brand-soft text-brand"
+                  : "border-zinc-200 bg-white text-zinc-700 hover:border-zinc-300"
+              }`}
+            >
+              Open now
+            </button>
+
+            <button
+              onClick={() => setCityOnly((v) => !v)}
+              className={`rounded-full border px-3.5 py-2 text-xs font-semibold transition ${
+                cityOnly
+                  ? "border-brand bg-brand-soft text-brand"
+                  : "border-zinc-200 bg-white text-zinc-700 hover:border-zinc-300"
+              }`}
+            >
+              {city} only
+            </button>
           </div>
         </div>
 
@@ -147,7 +215,18 @@ export default function HomePage() {
           </div>
         ) : restaurants.length === 0 ? (
           <div className="rounded-3xl border border-zinc-100 bg-zinc-50 p-10 text-center">
-            <p className="text-sm font-medium text-muted">No open restaurants match this filter right now.</p>
+            <p className="text-sm font-medium text-muted">No restaurants match your current filters.</p>
+            <button
+              onClick={() => {
+                setSelectedCuisine("");
+                setSearchQuery("");
+                setOpenOnly(false);
+                setCityOnly(false);
+              }}
+              className="mt-4 rounded-full bg-brand px-5 py-2 text-xs font-bold text-white"
+            >
+              Reset all filters
+            </button>
           </div>
         ) : (
           <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
@@ -157,11 +236,22 @@ export default function HomePage() {
                 href={`/restaurant/${r.restaurant_id}`}
                 className="group overflow-hidden rounded-3xl border border-zinc-100 bg-white shadow-card transition hover:-translate-y-1 hover:shadow-cardHover"
               >
-                <FoodPhoto
-                  texts={[r.name, r.cuisine]}
-                  alt={`${r.name} - ${r.cuisine}`}
-                  className="h-44 w-full"
-                />
+                <div className="relative">
+                  <FoodPhoto
+                    texts={[r.cuisine, r.name]}
+                    alt={`${r.name} - ${r.cuisine}`}
+                    className="h-44 w-full"
+                  />
+                  <span
+                    className={`absolute left-3 top-3 rounded-full px-2.5 py-0.5 text-[11px] font-bold shadow-sm ${
+                      r.is_open_now
+                        ? "bg-emerald-600 text-white"
+                        : "bg-zinc-800/85 text-white"
+                    }`}
+                  >
+                    {r.is_open_now ? "Open" : "Closed"}
+                  </span>
+                </div>
                 <div className="p-4">
                   <div className="flex items-start justify-between gap-2">
                     <h3 className="text-base font-bold text-ink">{r.name}</h3>
@@ -171,11 +261,14 @@ export default function HomePage() {
                     </span>
                   </div>
                   <p className="mt-1 text-xs font-medium text-muted">
-                    {r.cuisine} · {"₹".repeat(Math.max(1, Math.min(4, r.price_band || 2)))}
+                    {r.cuisine} · {r.city} · {"₹".repeat(Math.max(1, Math.min(4, r.price_band || 2)))}
                   </p>
                   <div className="mt-3 flex items-center justify-between border-t border-zinc-100 pt-3 text-xs text-zinc-600">
                     <span className="inline-flex items-center gap-1 font-semibold">
-                      <Clock className="h-3.5 w-3.5 text-brand" /> {r.eta_minutes} min
+                      <Clock className="h-3.5 w-3.5 text-brand" />{" "}
+                      {r.city === city
+                        ? `${r.eta_minutes} min`
+                        : `${r.distance_km != null ? `${r.distance_km} km` : `${r.eta_minutes} min`}`}
                     </span>
                     <span>{r.open_hours}</span>
                   </div>

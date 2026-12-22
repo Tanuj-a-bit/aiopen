@@ -519,25 +519,65 @@ def update_profile(uid, updates):
         db.execute("UPDATE users SET profile=?,onboarding_complete=1 WHERE id=?", (json.dumps(p), uid))
     return get_profile(uid)
 
-def restaurant_summary(p, r):  # description deliberately omitted (prompt injection)
+def _distance_km(lat1, lng1, lat2, lng2):
+    la, lo, lb, lp = map(math.radians, (lat1, lng1, lat2, lng2))
+    h = math.sin((lb - la) / 2) ** 2 + math.cos(la) * math.cos(lb) * math.sin((lp - lo) / 2) ** 2
+    return 12742 * math.asin(math.sqrt(h))
+
+def _city_coords(city_name):
+    local = [r for r in R.values() if r["city"].lower() == str(city_name or "").lower()]
+    if not local:
+        return None
+    return (sum(r["lat"] for r in local) / len(local), sum(r["lng"] for r in local) / len(local))
+
+def restaurant_summary(p, r, origin=None):  # description deliberately omitted (prompt injection)
+    ref = origin or ({"lat": p["lat"], "lng": p["lng"]} if p else None)
+    dist = round(_distance_km(ref["lat"], ref["lng"], r["lat"], r["lng"]), 1) if ref else None
+    eta_mins = round(15 + dist / 20 * 60) if dist is not None else 25
     return {
         "restaurant_id": r["id"], "name": r["name"], "city": r["city"], "cuisine": r["cuisine"],
         "rating": r["rating"], "open_hours": r["open_hours"], "is_open_now": is_open(r),
-        "price_band": r["price_band"], "eta_minutes": eta(p, r, 15) if p else 25,
+        "price_band": r["price_band"], "eta_minutes": eta_mins, "distance_km": dist,
     }
 
-def list_restaurants(uid=None, city=None, cuisine=None, query=None, open_only=False, min_rating=None):
+def list_restaurants(uid=None, city=None, cuisine=None, query=None, open_only=False, min_rating=None,
+                     user_city=None, lat=None, lng=None):
     p = load(uid)[0] if uid else None
-    target_city = city or (p["city"] if p else None)
+    # Determine origin for location-based ordering
+    origin = None
+    ref_city = user_city or (p["city"] if p else None)
+    if lat is not None and lng is not None:
+        origin = {"lat": float(lat), "lng": float(lng)}
+    elif user_city and (coords := _city_coords(user_city)):
+        origin = {"lat": coords[0], "lng": coords[1]}
+    elif p:
+        origin = {"lat": p["lat"], "lng": p["lng"]}
+
+    filter_city = None
+    if city and city.lower() != "all":
+        filter_city = city.lower()
+
     out = []
     for r in R.values():
-        if target_city and r["city"].lower() != target_city.lower(): continue
-        if cuisine and r["cuisine"].lower() != cuisine.lower(): continue
-        if query and query.lower() not in f"{r['name']} {r['cuisine']}".lower(): continue
+        if filter_city and r["city"].lower() != filter_city: continue
+        if cuisine and cuisine.lower() != "all" and r["cuisine"].lower() != cuisine.lower(): continue
+        if query and query.lower() not in f"{r['name']} {r['cuisine']} {r['city']}".lower(): continue
         if min_rating is not None and r["rating"] < min_rating: continue
-        s = restaurant_summary(p, r)
+        s = restaurant_summary(p, r, origin=origin)
         if open_only and not s["is_open_now"]: continue
         out.append(s)
+
+    if origin is not None or ref_city:
+        ref_city_low = (ref_city or "").lower()
+        return sorted(
+            out,
+            key=lambda x: (
+                0 if (ref_city_low and x["city"].lower() == ref_city_low) else 1,
+                x["distance_km"] if x["distance_km"] is not None else 99999,
+                -int(x["is_open_now"]),
+                -x["rating"],
+            ),
+        )
     return sorted(out, key=lambda x: (-int(x["is_open_now"]), -x["rating"], x["eta_minutes"]))
 
 def get_restaurant_menu(uid, restaurant_id, include_unsafe=False):

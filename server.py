@@ -314,11 +314,18 @@ async def restaurants(request: Request):
         except PermissionError:
             u = None
         q = request.query_params
-        return {"restaurants": core.list_restaurants(
-            uid=u, city=q.get("city"), cuisine=q.get("cuisine"), query=q.get("query"),
-            open_only=q.get("open_only") == "true",
-            min_rating=float(q["min_rating"]) if q.get("min_rating") else None,
-        )}
+        return {
+            "restaurants": core.list_restaurants(
+                uid=u, city=q.get("city"), cuisine=q.get("cuisine"), query=q.get("query"),
+                open_only=q.get("open_only") == "true",
+                min_rating=float(q["min_rating"]) if q.get("min_rating") else None,
+                user_city=q.get("user_city"),
+                lat=float(q["lat"]) if q.get("lat") else None,
+                lng=float(q["lng"]) if q.get("lng") else None,
+            ),
+            "cuisines": sorted({r["cuisine"] for r in core.R.values()}),
+            "total": len(core.R),
+        }
     except _HANDLED as e:
         return _handle_err(e)
 

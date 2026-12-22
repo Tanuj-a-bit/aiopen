@@ -51,6 +51,7 @@ export interface RestaurantSummary {
   is_open_now: boolean;
   price_band: number;
   eta_minutes: number;
+  distance_km?: number | null;
 }
 
 export function getCsrfCookie(): string {

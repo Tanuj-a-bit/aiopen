@@ -47,6 +47,16 @@ def test_restaurants_menu_no_description_leak(client):
     token = client.post("/api/eval/token", json={"diet": "nonveg", "allergens": [], "city": "Bengaluru"}).json()["token"]
     headers = {"Authorization": f"Bearer {token}"}
 
+    all_res = client.get("/api/restaurants?city=all&user_city=Bengaluru", headers=headers).json()
+    assert len(all_res["restaurants"]) == 120
+    assert all_res["restaurants"][0]["city"] == "Bengaluru"
+    assert all("description" not in r for r in all_res["restaurants"])
+    assert "Biryani" in all_res["cuisines"]
+
+    biryani = client.get("/api/restaurants?city=all&cuisine=Biryani&user_city=Bengaluru", headers=headers).json()["restaurants"]
+    assert len(biryani) > 0
+    assert all(r["cuisine"] == "Biryani" for r in biryani)
+
     rests = client.get("/api/restaurants?open_only=true", headers=headers).json()["restaurants"]
     assert len(rests) > 0
     assert all("description" not in r for r in rests)
