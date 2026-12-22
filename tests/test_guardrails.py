@@ -1,0 +1,31 @@
+import os, sys; os.environ["DB_PATH"] = ":memory:"; sys.path.insert(0, ".")
+import pytest, core
+
+@pytest.fixture(autouse=True)
+def always_open(monkeypatch): monkeypatch.setattr(core, "is_open", lambda r: r["is_open"])
+
+def user(**kw): return core.auth(core.make_user({"diet": "nonveg", "city": "Pune", **kw}))
+def pick(f): return next(d for d in core.D.values() if core.R[d["restaurant_id"]]["city"] == "Pune"
+                         and core.R[d["restaurant_id"]]["is_open"] and f(d))
+
+def test_allergen_and_diet_blocked():
+    with pytest.raises(ValueError): core.add(user(allergens=["dairy"]), pick(lambda d: "dairy" in d["allergens"])["id"])
+    with pytest.raises(ValueError): core.add(user(diet="veg"), pick(lambda d: d["veg_type"] == "egg")["id"])
+
+def test_confirmation_is_required_bound_and_single_use():
+    u, d = user(), pick(lambda d: True)
+    core.add(u, d["id"])
+    with pytest.raises(ValueError): core.place(u, "made-up")
+    cid = core.preview(u)["confirmation_id"]
+    with pytest.raises(ValueError): core.place(user(), cid)
+    core.add(u, d["id"], 2)
+    with pytest.raises(ValueError): core.place(u, cid)
+    cid = core.preview(u)["confirmation_id"]
+    assert core.place(u, cid)["status"] == "PLACED"
+    with pytest.raises(ValueError): core.place(u, cid)
+
+def test_high_value_needs_two_steps():
+    u = user(); core.add(u, pick(lambda d: d["price"] > 100)["id"], 30)
+    first = core.place(u, core.preview(u)["confirmation_id"])
+    assert first["status"] == "SECOND_CONFIRMATION_REQUIRED"
+    assert core.place(u, first["confirmation_id"])["status"] == "PLACED"

@@ -1,0 +1,287 @@
+"""Business rules. Every guardrail lives here, so the MCP server, REST and agent share it."""
+import hashlib, json, math, os, secrets, sqlite3, time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+DATA = Path(__file__).parent / "data"
+R = {r["id"]: r for r in json.loads((DATA / "restaurants.json").read_text())}
+D = {d["id"]: d for d in json.loads((DATA / "dishes.json").read_text())}
+ALLERGENS = {a for d in D.values() for a in d["allergens"]}
+ALIASES = {"peanuts": ["peanut"], "nuts": ["peanut", "tree_nut"], "tree nuts": ["tree_nut"], "milk": ["dairy"],
+           "lactose": ["dairy"], "eggs": ["egg"], "wheat": ["gluten"], "soya": ["soy"], "prawn": ["shellfish"]}
+DIETS = {"veg": {"veg"}, "jain": {"veg"}, "eggetarian": {"veg", "egg"}, "nonveg": {"veg", "egg", "nonveg"}}
+
+db = sqlite3.connect(os.getenv("DB_PATH", "twiggy.db"), check_same_thread=False)
+db.executescript("""
+CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, email TEXT UNIQUE, password TEXT, token TEXT UNIQUE,
+  profile TEXT, cart TEXT);
+CREATE TABLE IF NOT EXISTS confirmations(id TEXT PRIMARY KEY, user INTEGER, snapshot TEXT, expires REAL);
+CREATE TABLE IF NOT EXISTS orders(id TEXT PRIMARY KEY, user INTEGER, body TEXT, placed REAL, cancelled INTEGER DEFAULT 0);
+""")
+sha = lambda s: hashlib.sha256(s.encode()).hexdigest()
+empty = lambda: {"items": {}, "avoid": [], "max_total": None}
+
+def allergens(names):
+    out = set()
+    for n in names or []:
+        n = n.strip().lower()
+        found = ALIASES.get(n, [n])
+        if not set(found) <= ALLERGENS:  # fail closed
+            raise ValueError(f"Unknown allergen '{n}'. Use one of {sorted(ALLERGENS)}")
+        out.update(found)
+    return out
+
+def make_user(p, email=None, password=None):
+    if p.get("diet") not in DIETS: raise ValueError("diet must be veg, jain, eggetarian or nonveg")
+    cities = {r["city"].lower(): r["city"] for r in R.values()}
+    city = cities.get(str(p.get("city", "")).lower())
+    if not city: raise ValueError(f"city must be one of {sorted(cities.values())}")
+    local = [r for r in R.values() if r["city"] == city]
+    profile = {"diet": p["diet"], "allergens": sorted(allergens(p.get("allergens"))), "city": city,
+               "budget": int(p.get("budget") or 500), "address": p.get("address"),
+               "lat": p.get("lat") or sum(r["lat"] for r in local) / len(local),
+               "lng": p.get("lng") or sum(r["lng"] for r in local) / len(local)}
+    if password:
+        salt = secrets.token_hex(16)
+        password = salt + ":" + hashlib.scrypt(password.encode(), salt=salt.encode(), n=2**14, r=8, p=1).hex()
+    token = secrets.token_urlsafe(32)
+    with db:
+        db.execute("INSERT INTO users(email,password,token,profile,cart) VALUES(?,?,?,?,?)",
+                   (email, password, sha(token), json.dumps(profile), json.dumps(empty())))
+    return token
+
+def login(email, password):
+    row = db.execute("SELECT id,password FROM users WHERE email=?", (email,)).fetchone()
+    if row and row[1]:
+        salt, digest = row[1].split(":")
+        if secrets.compare_digest(digest, hashlib.scrypt(password.encode(), salt=salt.encode(), n=2**14, r=8, p=1).hex()):
+            token = secrets.token_urlsafe(32)
+            with db: db.execute("UPDATE users SET token=? WHERE id=?", (sha(token), row[0]))
+            return token
+    raise ValueError("Wrong email or password")
+
+def auth(token):
+    row = db.execute("SELECT id FROM users WHERE token=?", (sha(token),)).fetchone()
+    return row and row[0]
+
+def load(uid):
+    p, c = db.execute("SELECT profile,cart FROM users WHERE id=?", (uid,)).fetchone()
+    return json.loads(p), json.loads(c)
+
+def is_open(r):
+    now = datetime.now(timezone(timedelta(hours=5, minutes=30))).strftime("%H:%M")
+    a, b = r["open_hours"].split("-")
+    return r["is_open"] and (a <= now < b if a < b else now >= a or now < b)
+
+def eta(p, r, prep):
+    la, lo, lb, lp = map(math.radians, (p["lat"], p["lng"], r["lat"], r["lng"]))
+    h = math.sin((lb-la)/2)**2 + math.cos(la)*math.cos(lb)*math.sin((lp-lo)/2)**2
+    return round(prep + 12742 * math.asin(math.sqrt(h)) / 20 * 60)  # 20 km/h
+
+def problem(p, d, avoid):
+    r = R[d["restaurant_id"]]
+    bad = set(d["allergens"]) & (set(p["allergens"]) | set(avoid))
+    if bad: return f"contains allergen: {', '.join(sorted(bad))}"
+    if d["veg_type"] not in DIETS[p["diet"]] or (p["diet"] == "jain" and not d["jain_friendly"]):
+        return f"breaks your {p['diet']} diet"
+    if r["city"] != p["city"]: return "restaurant does not deliver to your city"
+    if not is_open(r): return "restaurant is closed"
+
+def dish(p, d):  # restaurant description is deliberately never exposed (prompt injection)
+    r = R[d["restaurant_id"]]
+    return {"dish_id": d["id"], "name": d["name"], "restaurant_id": r["id"], "restaurant": r["name"],
+            "cuisine": r["cuisine"], "price": d["price"], "spice_level": d["spice_level"],
+            "allergens": d["allergens"], "rating": d["rating"], "eta_minutes": eta(p, r, d["prep_minutes"])}
+
+def search(uid, query=None, cuisine=None, max_price=None, min_rating=None, max_eta=None,
+           min_spice=None, max_spice=None, veg_only=False, avoid_allergens=None, restaurant_id=None, limit=15):
+    p, c = load(uid)
+    avoid = set(c["avoid"]) | allergens(avoid_allergens)
+    out = []
+    for d in D.values():
+        r = R[d["restaurant_id"]]
+        if problem(p, d, avoid): continue
+        x = dish(p, d)
+        if ((restaurant_id and r["id"] != restaurant_id)
+            or (query and query.lower() not in f"{d['name']} {r['name']}".lower())
+            or (cuisine and cuisine.lower() != r["cuisine"].lower())
+            or (max_price is not None and d["price"] > max_price)
+            or (min_rating is not None and d["rating"] < min_rating)
+            or (max_eta is not None and x["eta_minutes"] > max_eta)
+            or (min_spice is not None and d["spice_level"] < min_spice)
+            or (max_spice is not None and d["spice_level"] > max_spice)
+            or (veg_only and d["veg_type"] != "veg")): continue
+        out.append(x)
+    return sorted(out, key=lambda x: (-x["rating"], x["eta_minutes"]))[:limit]
+
+def view(uid):
+    p, c = load(uid)
+    items = [{**dish(p, D[i]), "quantity": q} for i, q in c["items"].items()]
+    total = sum(x["price"] * x["quantity"] for x in items)
+    return {"items": items, "total": total, "max_total": c["max_total"], "avoiding": sorted(set(p["allergens"]) | set(c["avoid"])),
+            "over_budget": total > p["budget"], "eta_minutes": max((x["eta_minutes"] for x in items), default=0)}
+
+def save(uid, cart):
+    with db: db.execute("UPDATE users SET cart=? WHERE id=?", (json.dumps(cart), uid))
+
+def check(p, c):
+    if not c["items"]: raise ValueError("Cart is empty")
+    for i in c["items"]:
+        if why := problem(p, D[i], c["avoid"]): raise ValueError(f"{D[i]['name']}: {why}")
+    total = sum(D[i]["price"] * q for i, q in c["items"].items())
+    if c["max_total"] is not None and total > c["max_total"]:
+        raise ValueError(f"Total ₹{total} exceeds the ₹{c['max_total']} limit for this order")
+    return total
+
+def add(uid, dish_id, quantity=1, replace=False, avoid_allergens=None, max_total=None):
+    p, c = load(uid)
+    if replace: c.update(items={}, max_total=None)
+    c["avoid"] = sorted(set(c["avoid"]) | allergens(avoid_allergens))
+    if max_total is not None: c["max_total"] = max_total
+    if dish_id not in D: raise ValueError("Unknown dish")
+    if not 0 <= quantity <= 50: raise ValueError("quantity must be 0 to 50")
+    if quantity == 0: c["items"].pop(dish_id, None)
+    else:
+        if any(D[i]["restaurant_id"] != D[dish_id]["restaurant_id"] for i in c["items"]):
+            raise ValueError("Cart has another restaurant's dishes. Ask the user, then use replace=true")
+        c["items"][dish_id] = quantity
+    if c["items"]: check(p, c)
+    save(uid, c)
+    return view(uid)
+
+def confirmation(uid, snapshot):
+    cid = secrets.token_urlsafe(12)
+    with db:
+        db.execute("DELETE FROM confirmations WHERE user=?", (uid,))
+        db.execute("INSERT INTO confirmations VALUES(?,?,?,?)", (cid, uid, json.dumps(snapshot), time.time() + 300))
+    return cid
+
+def preview(uid):
+    p, c = load(uid)
+    total = check(p, c)
+    return {**view(uid), "confirmation_id": confirmation(uid, {"items": c["items"], "total": total, "second": False}),
+            "needs_second_confirmation": total > 2000}
+
+def place(uid, confirmation_id):
+    row = db.execute("SELECT snapshot FROM confirmations WHERE id=? AND user=? AND expires>?",
+                     (confirmation_id, uid, time.time())).fetchone()
+    if not row: raise ValueError("Invalid or expired confirmation id. Call preview_order again")
+    snap = json.loads(row[0])
+    p, c = load(uid)
+    total = check(p, c)
+    if snap["items"] != c["items"] or snap["total"] != total: raise ValueError("Cart changed. Call preview_order again")
+    if total > 2000 and not snap["second"]:
+        new = confirmation(uid, {**snap, "second": True})
+        return {"status": "SECOND_CONFIRMATION_REQUIRED", "total": total, "confirmation_id": new,
+                "message": f"Order is ₹{total}, above ₹2,000. Ask the user again; only after a new yes, call place_order with this id."}
+    oid = "O" + secrets.token_hex(6)
+    with db:
+        db.execute("DELETE FROM confirmations WHERE id=?", (confirmation_id,))
+        db.execute("INSERT INTO orders(id,user,body,placed) VALUES(?,?,?,?)", (oid, uid, json.dumps(view(uid)), time.time()))
+    save(uid, empty())
+    return {"status": "PLACED", "order_id": oid, "total": total, "message": "Order placed"}
+
+def track(uid, order_id):
+    row = db.execute("SELECT placed,cancelled,body FROM orders WHERE id=? AND user=?", (order_id, uid)).fetchone()
+    if not row: raise ValueError("Order not found")
+    age = time.time() - row[0]  # simulator: status derives from elapsed time, survives restarts
+    status = "CANCELLED" if row[1] else next(s for t, s in [(90, "DELIVERED"), (60, "OUT_FOR_DELIVERY"),
+              (30, "PREPARING"), (15, "ACCEPTED"), (0, "PLACED")] if age >= t)
+    return {"order_id": order_id, "status": status, "total": json.loads(row[2])["total"]}
+
+def cancel(uid, order_id):
+    if track(uid, order_id)["status"] not in ("PLACED", "ACCEPTED"): raise ValueError("Too late to cancel")
+    with db: db.execute("UPDATE orders SET cancelled=1 WHERE id=?", (order_id,))
+    return track(uid, order_id)
+
+def get_profile(uid):
+    p, _ = load(uid)
+    row = db.execute("SELECT email FROM users WHERE id=?", (uid,)).fetchone()
+    return {**p, "email": row[0] if row else None}
+
+def update_profile(uid, updates):
+    p, c = load(uid)
+    if "diet" in updates and updates["diet"] is not None:
+        if updates["diet"] not in DIETS: raise ValueError("diet must be veg, jain, eggetarian or nonveg")
+        p["diet"] = updates["diet"]
+    if "allergens" in updates and updates["allergens"] is not None:
+        p["allergens"] = sorted(allergens(updates["allergens"]))
+    if "city" in updates and updates["city"]:
+        cities = {r["city"].lower(): r["city"] for r in R.values()}
+        city = cities.get(str(updates["city"]).lower())
+        if not city: raise ValueError(f"city must be one of {sorted(cities.values())}")
+        if city != p["city"]:
+            local = [r for r in R.values() if r["city"] == city]
+            p["city"] = city
+            p["lat"] = updates.get("lat") or sum(r["lat"] for r in local) / len(local)
+            p["lng"] = updates.get("lng") or sum(r["lng"] for r in local) / len(local)
+    if "budget" in updates and updates["budget"] is not None:
+        b = int(updates["budget"])
+        if b <= 0: raise ValueError("budget must be positive")
+        p["budget"] = b
+    if "address" in updates:
+        p["address"] = updates["address"]
+    with db:
+        db.execute("UPDATE users SET profile=? WHERE id=?", (json.dumps(p), uid))
+    return get_profile(uid)
+
+def restaurant_summary(p, r):  # description deliberately omitted (prompt injection)
+    return {
+        "restaurant_id": r["id"], "name": r["name"], "city": r["city"], "cuisine": r["cuisine"],
+        "rating": r["rating"], "open_hours": r["open_hours"], "is_open_now": is_open(r),
+        "price_band": r["price_band"], "eta_minutes": eta(p, r, 15) if p else 25,
+    }
+
+def list_restaurants(uid=None, city=None, cuisine=None, query=None, open_only=False, min_rating=None):
+    p = load(uid)[0] if uid else None
+    target_city = city or (p["city"] if p else None)
+    out = []
+    for r in R.values():
+        if target_city and r["city"].lower() != target_city.lower(): continue
+        if cuisine and r["cuisine"].lower() != cuisine.lower(): continue
+        if query and query.lower() not in f"{r['name']} {r['cuisine']}".lower(): continue
+        if min_rating is not None and r["rating"] < min_rating: continue
+        s = restaurant_summary(p, r)
+        if open_only and not s["is_open_now"]: continue
+        out.append(s)
+    return sorted(out, key=lambda x: (-int(x["is_open_now"]), -x["rating"], x["eta_minutes"]))
+
+def get_restaurant_menu(uid, restaurant_id, include_unsafe=False):
+    if restaurant_id not in R: raise ValueError("Unknown restaurant")
+    p, c = load(uid)
+    r = R[restaurant_id]
+    dishes_out = []
+    for d in D.values():
+        if d["restaurant_id"] != restaurant_id: continue
+        why = problem(p, d, c["avoid"])
+        if why and not include_unsafe: continue
+        entry = {**dish(p, d), "veg_type": d["veg_type"], "jain_friendly": d["jain_friendly"],
+                 "safe": why is None, "unsafe_reason": why}
+        dishes_out.append(entry)
+    return {"restaurant": restaurant_summary(p, r), "dishes": sorted(dishes_out, key=lambda x: (-x["rating"], x["price"]))}
+
+def list_orders(uid):
+    rows = db.execute("SELECT id,placed,cancelled,body FROM orders WHERE user=? ORDER BY placed DESC LIMIT 20", (uid,)).fetchall()
+    out = []
+    for oid, placed, cancelled, body_str in rows:
+        age = time.time() - placed
+        status = "CANCELLED" if cancelled else next(
+            s for t, s in [(90, "DELIVERED"), (60, "OUT_FOR_DELIVERY"), (30, "PREPARING"), (15, "ACCEPTED"), (0, "PLACED")] if age >= t
+        )
+        body = json.loads(body_str)
+        out.append({"order_id": oid, "status": status, "placed_at": placed, "total": body["total"], "items": body.get("items", [])})
+    return out
+
+def get_preferences(uid):
+    orders = [o for o in list_orders(uid) if o["status"] != "CANCELLED"]
+    if not orders: return {"order_count": 0, "favorite_restaurants": [], "favorite_dishes": []}
+    rest_counts, dish_counts = {}, {}
+    for o in orders:
+        for it in o.get("items", []):
+            rname = it.get("restaurant")
+            dname = it.get("name")
+            if rname: rest_counts[rname] = rest_counts.get(rname, 0) + 1
+            if dname: dish_counts[dname] = dish_counts.get(dname, 0) + it.get("quantity", 1)
+    fav_r = [k for k, _ in sorted(rest_counts.items(), key=lambda kv: -kv[1])[:3]]
+    fav_d = [k for k, _ in sorted(dish_counts.items(), key=lambda kv: -kv[1])[:5]]
+    return {"order_count": len(orders), "favorite_restaurants": fav_r, "favorite_dishes": fav_d}
