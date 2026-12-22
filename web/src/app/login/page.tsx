@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { ShieldCheck } from "lucide-react";
 import { apiFetch } from "@/lib/api";
@@ -19,6 +19,27 @@ export default function LoginPage() {
   const [address, setAddress] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const exchange = params.get("exchange");
+    const errParam = params.get("error");
+    if (errParam) setError("Google sign-in was cancelled or failed.");
+    if (!exchange) return;
+    setBusy(true);
+    apiFetch<{ ok: boolean; onboarding: boolean }>("/api/auth/exchange", {
+      method: "POST",
+      body: JSON.stringify({ code: exchange }),
+    })
+      .then(async (d) => {
+        await refreshUser();
+        router.replace(d.onboarding ? "/profile?onboarding=1" : "/");
+      })
+      .catch((e: any) => {
+        setError(e.message || "Google sign-in failed");
+        setBusy(false);
+      });
+  }, [refreshUser, router]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();

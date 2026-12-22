@@ -89,12 +89,22 @@ def test_google_user_by_sub_and_no_auto_link():
     assert uid1 == uid2
 
 
-def test_oauth_state_single_use_and_expiry():
+def test_oauth_state_single_use_and_expiry(client):
     core.create_oauth_state("st-1", "n-1", "v-1", ttl_seconds=60)
     saved = core.consume_oauth_state("st-1")
     assert saved == {"nonce": "n-1", "code_verifier": "v-1"}
     # Replay rejected
     assert core.consume_oauth_state("st-1") is None
+
+    # Exchange code sets HttpOnly session cookie and is single-use
+    uid, needs_onboard = core.find_or_create_google_user("sub-ex-1", "ex@example.com")
+    core.create_oauth_state("ex:code-1", str(uid), "1" if needs_onboard else "0", ttl_seconds=60)
+    r = client.post("/api/auth/exchange", json={"code": "code-1"})
+    assert r.status_code == 200
+    assert r.json()["onboarding"] is True
+    assert "httponly" in r.headers.get("set-cookie", "").lower()
+    # Replay rejected
+    assert client.post("/api/auth/exchange", json={"code": "code-1"}).status_code == 400
 
 
 def test_session_cookie_csrf_and_logout(client):

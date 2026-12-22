@@ -12,7 +12,7 @@ import agent, auth_oidc, core
 STATIC = Path(__file__).parent / "static"
 SESSION_COOKIE = "twiggy_session"
 CSRF_COOKIE = "twiggy_csrf"
-FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:3000")
+FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:3000").rstrip("/")
 COOKIE_SECURE = os.getenv("COOKIE_SECURE", "1") != "0"
 
 # Maps session_id hash -> ephemeral MCP bearer token for same-origin Genie tool calls
@@ -269,14 +269,30 @@ async def google_callback(request: Request, code: str = "", state: str = "", err
         jwks = await auth_oidc.fetch_google_jwks()
         claims = auth_oidc.verify_id_token(id_token, jwks, os.getenv("GOOGLE_CLIENT_ID", ""), saved["nonce"])
         u, needs_onboarding = core.find_or_create_google_user(claims["sub"], claims.get("email"))
-        sid, csrf, _ = core.create_session(u)
-        _SESSION_MCP_TOKENS[core.sha(sid)] = core.rotate_mcp_token(u)
-        dest = f"{FRONTEND_URL}/profile?onboarding=1" if needs_onboarding else FRONTEND_URL
-        resp = RedirectResponse(dest)
-        _set_session_cookies(resp, request, sid, csrf)
-        return resp
+        # Issue a 60s single-use exchange code so the frontend origin sets the HttpOnly session cookie
+        ex_code = secrets.token_urlsafe(32)
+        core.create_oauth_state(f"ex:{ex_code}", str(u), "1" if needs_onboarding else "0", ttl_seconds=60)
+        return RedirectResponse(f"{FRONTEND_URL}/login?exchange={ex_code}")
     except ValueError as e:
         return JSONResponse({"error": str(e)}, status_code=400)
+
+@app.post("/api/auth/exchange")
+async def exchange_session(request: Request):
+    try:
+        b = await request.json()
+        code = str(b.get("code", "")).strip()
+        saved = core.consume_oauth_state(f"ex:{code}") if code else None
+        if not saved:
+            raise ValueError("Invalid or expired login exchange code")
+        u = int(saved["nonce"])
+        needs_onboarding = saved["code_verifier"] == "1"
+        sid, csrf, _ = core.create_session(u)
+        _SESSION_MCP_TOKENS[core.sha(sid)] = core.rotate_mcp_token(u)
+        resp = JSONResponse({"ok": True, "onboarding": needs_onboarding, "csrf_token": csrf})
+        _set_session_cookies(resp, request, sid, csrf)
+        return resp
+    except _HANDLED as e:
+        return _handle_err(e)
 
 @app.get("/api/health")
 async def health():
