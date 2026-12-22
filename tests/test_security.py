@@ -1,0 +1,134 @@
+import os, sys, time
+os.environ["DB_PATH"] = ":memory:"
+os.environ["COOKIE_SECURE"] = "0"
+sys.path.insert(0, ".")
+
+import jwt
+import pytest
+from cryptography.hazmat.primitives.asymmetric import rsa
+from starlette.testclient import TestClient
+import auth_oidc, core, server
+
+
+def _make_rsa_jwk(kid="test-key-1"):
+    priv = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    pub_jwk = jwt.algorithms.RSAAlgorithm.to_jwk(priv.public_key(), as_dict=True)
+    pub_jwk["kid"] = kid
+    pub_jwk["alg"] = "RS256"
+    pub_jwk["use"] = "sig"
+    return priv, {"keys": [pub_jwk]}
+
+
+def _sign_id_token(priv, *, sub="g-sub-123", email="alice@example.com", aud="client-123",
+                   iss="https://accounts.google.com", nonce="n-123", exp_offset=600, kid="test-key-1"):
+    now = int(time.time())
+    payload = {"sub": sub, "email": email, "aud": aud, "iss": iss, "nonce": nonce, "iat": now, "exp": now + exp_offset}
+    return jwt.encode(payload, priv, algorithm="RS256", headers={"kid": kid})
+
+
+def test_security_headers_present(client):
+    r = client.get("/api/health")
+    assert r.status_code == 200
+    assert r.headers.get("x-content-type-options") == "nosniff"
+    assert r.headers.get("x-frame-options") == "DENY"
+    assert r.headers.get("referrer-policy") == "strict-origin-when-cross-origin"
+
+
+def test_pkce_and_google_scopes():
+    verifier, challenge = auth_oidc.pkce_pair()
+    assert len(verifier) >= 43
+    assert challenge != verifier
+    url = auth_oidc.build_google_auth_url("cid", "http://localhost/cb", "st", "nn", challenge)
+    assert "scope=openid+email+profile" in url
+    assert "gmail" not in url.lower()
+    assert "code_challenge_method=S256" in url
+
+
+def test_id_token_verification_checks_sig_iss_aud_exp_nonce():
+    priv, jwks = _make_rsa_jwk()
+    other_priv, _ = _make_rsa_jwk()
+
+    # Valid token passes
+    tok = _sign_id_token(priv)
+    claims = auth_oidc.verify_id_token(tok, jwks, "client-123", "n-123")
+    assert claims["sub"] == "g-sub-123"
+
+    # Bad signature rejected
+    with pytest.raises(Exception):
+        auth_oidc.verify_id_token(_sign_id_token(other_priv), jwks, "client-123", "n-123")
+
+    # Wrong issuer rejected
+    with pytest.raises(ValueError, match="issuer"):
+        auth_oidc.verify_id_token(_sign_id_token(priv, iss="https://evil.example"), jwks, "client-123", "n-123")
+
+    # Wrong audience rejected
+    with pytest.raises(Exception):
+        auth_oidc.verify_id_token(_sign_id_token(priv, aud="other-client"), jwks, "client-123", "n-123")
+
+    # Expired token rejected
+    with pytest.raises(Exception):
+        auth_oidc.verify_id_token(_sign_id_token(priv, exp_offset=-60), jwks, "client-123", "n-123")
+
+    # Wrong nonce rejected
+    with pytest.raises(ValueError, match="nonce"):
+        auth_oidc.verify_id_token(_sign_id_token(priv, nonce="wrong"), jwks, "client-123", "n-123")
+
+
+def test_google_user_by_sub_and_no_auto_link():
+    # Create a password account first
+    core.make_user({"diet": "veg", "city": "Bengaluru"}, email="linked@example.com", password="password123")
+    # Google sign-in with same email must NOT auto-link
+    with pytest.raises(ValueError, match="already exists using a password"):
+        core.find_or_create_google_user("sub-conflict", "linked@example.com")
+
+    # Fresh Google user is identified by sub and requires onboarding
+    uid1, needs_onboard = core.find_or_create_google_user("sub-fresh-1", "fresh@example.com")
+    assert needs_onboard is True
+    # Returning with same sub finds the same user even if email changes
+    uid2, _ = core.find_or_create_google_user("sub-fresh-1", "fresh-renamed@example.com")
+    assert uid1 == uid2
+
+
+def test_oauth_state_single_use_and_expiry():
+    core.create_oauth_state("st-1", "n-1", "v-1", ttl_seconds=60)
+    saved = core.consume_oauth_state("st-1")
+    assert saved == {"nonce": "n-1", "code_verifier": "v-1"}
+    # Replay rejected
+    assert core.consume_oauth_state("st-1") is None
+
+
+def test_session_cookie_csrf_and_logout(client):
+    auth_oidc.auth_limiter.reset()
+    r = client.post("/api/signup", json={
+        "email": "sess@example.com",
+        "password": "password123",
+        "profile": {"diet": "veg", "city": "Bengaluru", "allergens": ["peanut"], "budget": 500},
+    })
+    assert r.status_code == 200
+    assert "httponly" in r.headers.get("set-cookie", "").lower()
+    assert "samesite=lax" in r.headers.get("set-cookie", "").lower()
+    csrf = r.json()["csrf_token"]
+
+    # State-changing request WITHOUT CSRF header is rejected
+    bad = client.patch("/api/me", json={"budget": 600})
+    assert bad.status_code == 401
+
+    # With valid CSRF header it succeeds
+    ok = client.patch("/api/me", json={"budget": 600}, headers={"X-CSRF-Token": csrf})
+    assert ok.status_code == 200
+    assert ok.json()["budget"] == 600
+
+    # Logout revokes session server-side
+    lo = client.post("/api/auth/logout")
+    assert lo.status_code == 200
+    assert client.get("/api/me").status_code == 401
+
+
+def test_login_rate_limiting(client):
+    auth_oidc.auth_limiter.reset()
+    statuses = []
+    for _ in range(18):
+        r = client.post("/api/login", json={"email": "nobody@example.com", "password": "wrong"})
+        statuses.append(r.status_code)
+    assert 429 in statuses
+    auth_oidc.auth_limiter.reset()

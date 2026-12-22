@@ -8,10 +8,11 @@ AI food-ordering commerce backend, remote Streamable HTTP **MCP server** (`/mcp`
 
 ## Tech Stack
 
-- **Frontend**: React 18 (streaming chat, tool-call traces, live cart, SSE order tracker, voice input/output, Hinglish)
-- **Backend**: Python FastAPI + official MCP Python SDK (`mcp>=1.12,<2`)
-- **Database**: **Supabase** (via `SUPABASE_URL` + `SUPABASE_SECRET_KEY`, schema in `supabase_schema.sql`) or direct Postgres (`DATABASE_URL` via `psycopg2-binary`), with automatic SQLite fallback for local tests
-- **Agent**: LangGraph (`StateGraph`) with code-enforced guardrails & confirmation gates
+- **Frontend**: **Next.js 15** (App Router, React 18, Tailwind CSS) in `web/` — landing page, restaurant menu, cart, live order tracking, profile/onboarding, login, and persistent floating **Ask Genie** chat widget
+- **Backend**: Python **FastAPI** + official MCP Python SDK (`mcp>=1.12,<2`)
+- **Database**: **Supabase** (via `SUPABASE_URL` + `SUPABASE_SECRET_KEY`, schema in `supabase_schema.sql`) or direct Postgres (`DATABASE_URL` via `psycopg2-binary`), with SQLite `:memory:` strictly for pytest
+- **Agent**: **LangGraph** (`StateGraph`) calling Twiggy's own `/mcp` endpoint with code-enforced guardrails & confirmation gates
+- **Auth & Security**: Google Sign-In (OIDC Authorization Code + PKCE, scopes `openid email profile` only), `sub`-based identity (no auto-link), HttpOnly/Secure/SameSite=Lax server-side sessions, CSRF double-submit protection, login rate limiting, and security headers
 - **LLM**: Groq (`openai/gpt-oss-120b`), Gemini (`gemini-3.5-flash-lite`), OpenRouter, or OpenAI
 
 ## Quickstart

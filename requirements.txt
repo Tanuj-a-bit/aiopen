@@ -3,5 +3,6 @@ uvicorn
 mcp>=1.12,<2
 langgraph>=0.2
 psycopg2-binary
+PyJWT[crypto]>=2.8
 httpx
 openai

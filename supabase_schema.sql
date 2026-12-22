@@ -5,8 +5,24 @@ CREATE TABLE IF NOT EXISTS public.users (
   email TEXT UNIQUE,
   password TEXT,
   token TEXT UNIQUE,
+  google_sub TEXT UNIQUE,
+  onboarding_complete INTEGER NOT NULL DEFAULT 1,
   profile TEXT NOT NULL,
   cart TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS public.sessions (
+  id TEXT PRIMARY KEY,
+  user_id BIGINT NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
+  csrf_token TEXT NOT NULL,
+  expires DOUBLE PRECISION NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS public.oauth_states (
+  state TEXT PRIMARY KEY,
+  nonce TEXT NOT NULL,
+  code_verifier TEXT NOT NULL,
+  expires DOUBLE PRECISION NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS public.confirmations (
@@ -24,10 +40,17 @@ CREATE TABLE IF NOT EXISTS public.orders (
   cancelled INTEGER NOT NULL DEFAULT 0
 );
 
+CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON public.sessions(user_id);
 CREATE INDEX IF NOT EXISTS idx_confirmations_user_id ON public.confirmations(user_id);
 CREATE INDEX IF NOT EXISTS idx_orders_user_id ON public.orders(user_id);
 
+-- If upgrading an existing users table:
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS google_sub TEXT UNIQUE;
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS onboarding_complete INTEGER NOT NULL DEFAULT 1;
+
 -- Keep Row Level Security enabled; backend uses SUPABASE_SECRET_KEY (service role).
 ALTER TABLE public.users ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.sessions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.oauth_states ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.confirmations ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.orders ENABLE ROW LEVEL SECURITY;

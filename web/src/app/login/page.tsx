@@ -1,0 +1,183 @@
+"use client";
+
+import React, { useState } from "react";
+import { useRouter } from "next/navigation";
+import { ShieldCheck } from "lucide-react";
+import { apiFetch } from "@/lib/api";
+import { useApp } from "@/components/AppProvider";
+
+export default function LoginPage() {
+  const { refreshUser } = useApp();
+  const router = useRouter();
+  const [mode, setMode] = useState<"login" | "signup">("login");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [city, setCity] = useState("Bengaluru");
+  const [diet, setDiet] = useState("veg");
+  const [allergens, setAllergens] = useState("");
+  const [budget, setBudget] = useState(500);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      if (mode === "login") {
+        await apiFetch("/api/login", { method: "POST", body: JSON.stringify({ email, password }) });
+      } else {
+        await apiFetch("/api/signup", {
+          method: "POST",
+          body: JSON.stringify({
+            email,
+            password,
+            profile: {
+              city,
+              diet,
+              allergens: allergens.split(",").map((s) => s.trim()).filter(Boolean),
+              budget: Number(budget) || 500,
+            },
+          }),
+        });
+      }
+      await refreshUser();
+      router.push("/");
+    } catch (e: any) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDemo = async () => {
+    setBusy(true);
+    setError("");
+    try {
+      await apiFetch("/api/auth/demo", { method: "POST" });
+      await refreshUser();
+      router.push("/");
+    } catch (e: any) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="mx-auto max-w-md px-4 py-12">
+      <div className="rounded-[2rem] border border-zinc-100 bg-white p-8 shadow-card">
+        <div className="mb-6 text-center">
+          <h1 className="text-2xl font-extrabold text-ink">
+            {mode === "login" ? "Welcome back" : "Create your Twiggy account"}
+          </h1>
+          <p className="mt-1 text-xs text-muted">
+            Safe ordering with HttpOnly sessions, PKCE sign-in, and code-enforced guardrails.
+          </p>
+        </div>
+
+        {/* Google OIDC PKCE */}
+        <a
+          href="/api/auth/google/start"
+          className="flex w-full items-center justify-center gap-2.5 rounded-full border border-zinc-200 bg-white px-5 py-3 text-sm font-semibold text-ink transition hover:bg-zinc-50"
+        >
+          <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+            <path fill="#4285F4" d="M23.52 12.27c0-.85-.08-1.68-.22-2.48H12v4.69h6.46c-.28 1.48-1.12 2.74-2.38 3.58v2.97h3.85c2.25-2.07 3.59-5.12 3.59-8.76z"/>
+            <path fill="#34A853" d="M12 24c3.24 0 5.95-1.07 7.93-2.91l-3.85-2.97c-1.07.72-2.44 1.15-4.08 1.15-3.13 0-5.78-2.11-6.73-4.96H1.29v3.07A12 12 0 0 0 12 24z"/>
+            <path fill="#FBBC05" d="M5.27 14.31A7.2 7.2 0 0 1 4.9 12c0-.8.14-1.58.37-2.31V6.62H1.29A12 12 0 0 0 0 12c0 1.94.46 3.77 1.29 5.38l3.98-3.07z"/>
+            <path fill="#EA4335" d="M12 4.75c1.76 0 3.34.61 4.58 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.29 6.62l3.98 3.07C6.22 6.86 8.87 4.75 12 4.75z"/>
+          </svg>
+          Continue with Google
+        </a>
+        <p className="mt-2 text-center text-[11px] text-muted">
+          Scopes: <code>openid email profile</code> only. No Gmail access.
+        </p>
+
+        <div className="my-5 flex items-center gap-3 text-xs text-zinc-400">
+          <div className="h-px flex-1 bg-zinc-200" /> OR <div className="h-px flex-1 bg-zinc-200" />
+        </div>
+
+        {error && (
+          <div className="mb-4 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+            {error}
+          </div>
+        )}
+
+        <form onSubmit={handleSubmit} className="space-y-3.5">
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-zinc-700">Email</label>
+            <input
+              type="email"
+              required
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              className="w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3.5 py-2.5 text-sm outline-none focus:border-brand focus:bg-white"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-zinc-700">Password</label>
+            <input
+              type="password"
+              required
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              className="w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3.5 py-2.5 text-sm outline-none focus:border-brand focus:bg-white"
+            />
+          </div>
+
+          {mode === "signup" && (
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-zinc-700">City</label>
+                <select value={city} onChange={(e) => setCity(e.target.value)} className="w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 text-sm">
+                  {["Bengaluru", "Mumbai", "Delhi", "Hyderabad", "Chennai", "Pune"].map((c) => <option key={c}>{c}</option>)}
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-zinc-700">Diet</label>
+                <select value={diet} onChange={(e) => setDiet(e.target.value)} className="w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 text-sm">
+                  <option value="veg">Veg</option><option value="jain">Jain</option><option value="eggetarian">Eggetarian</option><option value="nonveg">Non-Veg</option>
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-zinc-700">Allergens</label>
+                <input value={allergens} onChange={(e) => setAllergens(e.target.value)} placeholder="peanut, dairy" className="w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 text-sm" />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-zinc-700">Budget (₹)</label>
+                <input type="number" value={budget} onChange={(e) => setBudget(Number(e.target.value))} className="w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 text-sm" />
+              </div>
+            </div>
+          )}
+
+          <button
+            type="submit"
+            disabled={busy}
+            className="w-full rounded-full bg-brand px-5 py-3 text-sm font-bold text-white shadow-float hover:bg-brand-dark disabled:opacity-50"
+          >
+            {mode === "login" ? "Sign in" : "Create account"}
+          </button>
+        </form>
+
+        <button
+          onClick={handleDemo}
+          disabled={busy}
+          className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-full bg-zinc-100 px-5 py-2.5 text-xs font-bold text-ink hover:bg-zinc-200"
+        >
+          <ShieldCheck className="h-3.5 w-3.5 text-brand" /> Try instant demo account
+        </button>
+
+        <p className="mt-5 text-center text-xs text-muted">
+          {mode === "login" ? "New to Twiggy?" : "Already have an account?"}{" "}
+          <button
+            type="button"
+            onClick={() => setMode(mode === "login" ? "signup" : "login")}
+            className="font-bold text-brand hover:underline"
+          >
+            {mode === "login" ? "Create account" : "Sign in"}
+          </button>
+        </p>
+      </div>
+    </div>
+  );
+}

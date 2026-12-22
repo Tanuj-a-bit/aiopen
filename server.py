@@ -1,14 +1,22 @@
-"""Twiggy Genie FastAPI backend + Streamable HTTP MCP server (/mcp)."""
-import asyncio, json
+"""Twiggy Genie FastAPI backend + Streamable HTTP MCP server (/mcp) + Google OIDC."""
+import asyncio, json, os, secrets
 from contextlib import asynccontextmanager
 from pathlib import Path
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 from mcp.server.fastmcp import Context, FastMCP
 from pydantic import BaseModel
-import agent, core
+import agent, auth_oidc, core
 
 STATIC = Path(__file__).parent / "static"
+SESSION_COOKIE = "twiggy_session"
+CSRF_COOKIE = "twiggy_csrf"
+FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:3000")
+COOKIE_SECURE = os.getenv("COOKIE_SECURE", "1") != "0"
+
+# Maps session_id hash -> ephemeral MCP bearer token for same-origin Genie tool calls
+_SESSION_MCP_TOKENS: dict[str, str] = {}
 
 class Dish(BaseModel):
     dish_id: str; name: str; restaurant_id: str; restaurant: str; cuisine: str; price: int
@@ -36,11 +44,41 @@ def uid(ctx: Context) -> int:
     if not user: raise ValueError("Unauthorized")
     return user
 
-def req_uid(request: Request) -> int:
+def _is_https(request: Request) -> bool:
+    proto = request.headers.get("x-forwarded-proto", request.url.scheme)
+    return proto == "https"
+
+def _set_session_cookies(response, request: Request, sid: str, csrf: str):
+    secure = COOKIE_SECURE and _is_https(request)
+    response.set_cookie(
+        SESSION_COOKIE, sid, httponly=True, secure=secure, samesite="lax", max_age=7 * 86400, path="/"
+    )
+    response.set_cookie(
+        CSRF_COOKIE, csrf, httponly=False, secure=secure, samesite="lax", max_age=7 * 86400, path="/"
+    )
+
+def req_uid(request: Request, check_csrf: bool = False) -> int:
     header = request.headers.get("authorization", "")
-    user = core.auth(header.removeprefix("Bearer ")) if header.startswith("Bearer ") else None
-    if not user: raise PermissionError("Unauthorized")
-    return user
+    if header.startswith("Bearer "):
+        user = core.auth(header[7:])
+        if not user:
+            raise PermissionError("Unauthorized")
+        return user
+    sid = request.cookies.get(SESSION_COOKIE)
+    sess = core.get_session(sid) if sid else None
+    if not sess:
+        raise PermissionError("Unauthorized")
+    if check_csrf and request.method in ("POST", "PATCH", "PUT", "DELETE"):
+        csrf_hdr = request.headers.get("x-csrf-token", "")
+        if not csrf_hdr or not secrets.compare_digest(csrf_hdr, sess["csrf_token"]):
+            raise PermissionError("Invalid CSRF token")
+    return sess["user_id"]
+
+def _client_ip(request: Request) -> str:
+    fwd = request.headers.get("x-forwarded-for", "")
+    if fwd:
+        return fwd.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
 
 @mcp.tool()
 def search_restaurants(ctx: Context, query: str | None = None, cuisine: str | None = None, max_price: int | None = None,
@@ -100,36 +138,144 @@ async def lifespan(_app: FastAPI):
     async with mcp.session_manager.run():
         yield
 
-app = FastAPI(title="Twiggy Genie", version="1.0.0", lifespan=lifespan)
+app = FastAPI(title="Twiggy Genie", version="2.0.0", lifespan=lifespan)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[FRONTEND_URL, "http://localhost:3000", "http://127.0.0.1:3000", "https://aiopen-gwnx.onrender.com"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 @app.middleware("http")
-async def mcp_bearer_auth(request: Request, call_next):
+async def security_and_mcp_auth(request: Request, call_next):
     if request.url.path.startswith("/mcp"):
         header = request.headers.get("authorization", "")
         if not (header.startswith("Bearer ") and core.auth(header[7:])):
             return JSONResponse({"error": "Unauthorized"}, status_code=401)
-    return await call_next(request)
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Permissions-Policy", "geolocation=(), camera=(), microphone=(self)")
+    if _is_https(request):
+        response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+    return response
 
 @app.post("/api/eval/token")
 async def eval_token(request: Request):
-    try: return {"token": core.make_user(await request.json())}
-    except _HANDLED as e: return _handle_err(e)
+    try:
+        return {"token": core.make_user(await request.json())}
+    except _HANDLED as e:
+        return _handle_err(e)
 
 @app.post("/api/signup")
 async def signup(request: Request):
+    if not auth_oidc.auth_limiter.check(f"signup:{_client_ip(request)}"):
+        return JSONResponse({"error": "Too many attempts. Please wait a minute."}, status_code=429)
     try:
         b = await request.json()
         if len(b["password"]) < 8 or "@" not in b["email"]:
             raise ValueError("Valid email and 8+ character password needed")
-        return {"token": core.make_user(b["profile"], b["email"], b["password"])}
-    except _HANDLED as e: return _handle_err(e)
+        token = core.make_user(b["profile"], b["email"], b["password"])
+        u = core.auth(token)
+        sid, csrf, _ = core.create_session(u)
+        _SESSION_MCP_TOKENS[core.sha(sid)] = token
+        resp = JSONResponse({"token": token, "csrf_token": csrf, "user": core.get_profile(u)})
+        _set_session_cookies(resp, request, sid, csrf)
+        return resp
+    except _HANDLED as e:
+        return _handle_err(e)
 
 @app.post("/api/login")
 async def login(request: Request):
+    if not auth_oidc.auth_limiter.check(f"login:{_client_ip(request)}"):
+        return JSONResponse({"error": "Too many login attempts. Please wait a minute."}, status_code=429)
     try:
         b = await request.json()
-        return {"token": core.login(b["email"], b["password"])}
-    except _HANDLED as e: return _handle_err(e)
+        token = core.login(b["email"], b["password"])
+        u = core.auth(token)
+        sid, csrf, _ = core.create_session(u)
+        _SESSION_MCP_TOKENS[core.sha(sid)] = token
+        resp = JSONResponse({"token": token, "csrf_token": csrf, "user": core.get_profile(u)})
+        _set_session_cookies(resp, request, sid, csrf)
+        return resp
+    except _HANDLED as e:
+        return _handle_err(e)
+
+@app.post("/api/auth/demo")
+async def demo_login(request: Request):
+    token = core.make_user({"diet": "veg", "allergens": ["peanut"], "city": "Bengaluru", "budget": 500})
+    u = core.auth(token)
+    sid, csrf, _ = core.create_session(u)
+    _SESSION_MCP_TOKENS[core.sha(sid)] = token
+    resp = JSONResponse({"token": token, "csrf_token": csrf, "user": core.get_profile(u)})
+    _set_session_cookies(resp, request, sid, csrf)
+    return resp
+
+@app.post("/api/auth/logout")
+async def logout(request: Request):
+    sid = request.cookies.get(SESSION_COOKIE)
+    if sid:
+        core.delete_session(sid)
+        _SESSION_MCP_TOKENS.pop(core.sha(sid), None)
+    resp = JSONResponse({"ok": True})
+    resp.delete_cookie(SESSION_COOKIE, path="/")
+    resp.delete_cookie(CSRF_COOKIE, path="/")
+    return resp
+
+@app.post("/api/auth/mcp-token")
+async def new_mcp_token(request: Request):
+    try:
+        u = req_uid(request, check_csrf=True)
+        tok = core.rotate_mcp_token(u)
+        sid = request.cookies.get(SESSION_COOKIE)
+        if sid:
+            _SESSION_MCP_TOKENS[core.sha(sid)] = tok
+        return {"token": tok}
+    except _HANDLED as e:
+        return _handle_err(e)
+
+@app.get("/api/auth/google/start")
+async def google_start(request: Request):
+    if not auth_oidc.auth_limiter.check(f"gstart:{_client_ip(request)}"):
+        return JSONResponse({"error": "Too many attempts."}, status_code=429)
+    client_id = os.getenv("GOOGLE_CLIENT_ID", "")
+    if not client_id:
+        return JSONResponse({"error": "Google Sign-In is not configured (set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET)."}, status_code=501)
+    redirect_uri = os.getenv("GOOGLE_REDIRECT_URI") or str(request.url_for("google_callback"))
+    state = secrets.token_urlsafe(32)
+    nonce = secrets.token_urlsafe(32)
+    verifier, challenge = auth_oidc.pkce_pair()
+    core.create_oauth_state(state, nonce, verifier)
+    url = auth_oidc.build_google_auth_url(client_id, redirect_uri, state, nonce, challenge)
+    return RedirectResponse(url)
+
+@app.get("/api/auth/google/callback", name="google_callback")
+async def google_callback(request: Request, code: str = "", state: str = "", error: str = ""):
+    if not auth_oidc.auth_limiter.check(f"gcb:{_client_ip(request)}"):
+        return JSONResponse({"error": "Too many attempts."}, status_code=429)
+    if error or not code or not state:
+        return RedirectResponse(f"{FRONTEND_URL}/login?error=google_cancelled")
+    saved = core.consume_oauth_state(state)
+    if not saved:
+        return JSONResponse({"error": "Invalid or expired OAuth state"}, status_code=400)
+    try:
+        redirect_uri = os.getenv("GOOGLE_REDIRECT_URI") or str(request.url_for("google_callback"))
+        tokens = await auth_oidc.exchange_code_for_tokens(code, saved["code_verifier"], redirect_uri)
+        id_token = tokens.get("id_token", "")
+        jwks = await auth_oidc.fetch_google_jwks()
+        claims = auth_oidc.verify_id_token(id_token, jwks, os.getenv("GOOGLE_CLIENT_ID", ""), saved["nonce"])
+        u, needs_onboarding = core.find_or_create_google_user(claims["sub"], claims.get("email"))
+        sid, csrf, _ = core.create_session(u)
+        _SESSION_MCP_TOKENS[core.sha(sid)] = core.rotate_mcp_token(u)
+        dest = f"{FRONTEND_URL}/profile?onboarding=1" if needs_onboarding else FRONTEND_URL
+        resp = RedirectResponse(dest)
+        _set_session_cookies(resp, request, sid, csrf)
+        return resp
+    except ValueError as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
 
 @app.get("/api/health")
 async def health():
@@ -140,6 +286,7 @@ async def health():
         "database": core.db.backend,
         "framework": "fastapi",
         "agent": "langgraph",
+        "google_auth_configured": bool(os.getenv("GOOGLE_CLIENT_ID") and os.getenv("GOOGLE_CLIENT_SECRET")),
     }
 
 @app.get("/api/me")
@@ -147,34 +294,41 @@ async def me_get(request: Request):
     try:
         u = req_uid(request)
         return {**core.get_profile(u), "preferences": core.get_preferences(u)}
-    except _HANDLED as e: return _handle_err(e)
+    except _HANDLED as e:
+        return _handle_err(e)
 
 @app.patch("/api/me")
 async def me_patch(request: Request):
     try:
-        u = req_uid(request)
+        u = req_uid(request, check_csrf=True)
         return core.update_profile(u, await request.json())
-    except _HANDLED as e: return _handle_err(e)
+    except _HANDLED as e:
+        return _handle_err(e)
 
 @app.get("/api/restaurants")
 async def restaurants(request: Request):
     try:
-        header = request.headers.get("authorization", "")
-        u = core.auth(header[7:]) if header.startswith("Bearer ") else None
+        u = None
+        try:
+            u = req_uid(request)
+        except PermissionError:
+            u = None
         q = request.query_params
         return {"restaurants": core.list_restaurants(
             uid=u, city=q.get("city"), cuisine=q.get("cuisine"), query=q.get("query"),
             open_only=q.get("open_only") == "true",
             min_rating=float(q["min_rating"]) if q.get("min_rating") else None,
         )}
-    except _HANDLED as e: return _handle_err(e)
+    except _HANDLED as e:
+        return _handle_err(e)
 
 @app.get("/api/restaurants/{restaurant_id}/menu")
 async def restaurant_menu(restaurant_id: str, request: Request):
     try:
         u = req_uid(request)
         return core.get_restaurant_menu(u, restaurant_id, include_unsafe=request.query_params.get("include_unsafe") == "true")
-    except _HANDLED as e: return _handle_err(e)
+    except _HANDLED as e:
+        return _handle_err(e)
 
 @app.get("/api/dishes")
 async def dishes(request: Request):
@@ -191,63 +345,82 @@ async def dishes(request: Request):
             veg_only=q.get("veg_only") == "true",
             limit=int(q.get("limit", 30)),
         )}
-    except _HANDLED as e: return _handle_err(e)
+    except _HANDLED as e:
+        return _handle_err(e)
 
 @app.get("/api/cart")
 async def cart_get(request: Request):
-    try: return core.view(req_uid(request))
-    except _HANDLED as e: return _handle_err(e)
+    try:
+        return core.view(req_uid(request))
+    except _HANDLED as e:
+        return _handle_err(e)
 
 @app.delete("/api/cart")
 async def cart_delete(request: Request):
     try:
-        u = req_uid(request)
+        u = req_uid(request, check_csrf=True)
         core.save(u, core.empty())
         return core.view(u)
-    except _HANDLED as e: return _handle_err(e)
+    except _HANDLED as e:
+        return _handle_err(e)
 
 @app.post("/api/cart/items")
 async def cart_items(request: Request):
     try:
-        u = req_uid(request)
+        u = req_uid(request, check_csrf=True)
         b = await request.json()
         return core.add(u, b["dish_id"], b.get("quantity", 1), b.get("replace", False),
                         b.get("avoid_allergens"), b.get("max_total"))
-    except _HANDLED as e: return _handle_err(e)
+    except _HANDLED as e:
+        return _handle_err(e)
 
 @app.post("/api/orders/preview")
 async def orders_preview(request: Request):
-    try: return core.preview(req_uid(request))
-    except _HANDLED as e: return _handle_err(e)
+    try:
+        return core.preview(req_uid(request, check_csrf=True))
+    except _HANDLED as e:
+        return _handle_err(e)
 
 @app.get("/api/orders")
 async def orders_list(request: Request):
-    try: return {"orders": core.list_orders(req_uid(request))}
-    except _HANDLED as e: return _handle_err(e)
+    try:
+        return {"orders": core.list_orders(req_uid(request))}
+    except _HANDLED as e:
+        return _handle_err(e)
 
 @app.post("/api/orders")
 async def orders_place(request: Request):
     try:
-        u = req_uid(request)
+        u = req_uid(request, check_csrf=True)
         b = await request.json()
         return core.place(u, b["confirmation_id"])
-    except _HANDLED as e: return _handle_err(e)
+    except _HANDLED as e:
+        return _handle_err(e)
 
 @app.get("/api/orders/{order_id}")
 async def order_detail(order_id: str, request: Request):
-    try: return core.track(req_uid(request), order_id)
-    except _HANDLED as e: return _handle_err(e)
+    try:
+        return core.track(req_uid(request), order_id)
+    except _HANDLED as e:
+        return _handle_err(e)
 
 @app.post("/api/orders/{order_id}/cancel")
 async def order_cancel(order_id: str, request: Request):
-    try: return core.cancel(req_uid(request), order_id)
-    except _HANDLED as e: return _handle_err(e)
+    try:
+        return core.cancel(req_uid(request, check_csrf=True), order_id)
+    except _HANDLED as e:
+        return _handle_err(e)
 
 @app.get("/api/orders/{order_id}/stream")
 async def order_stream(order_id: str, request: Request):
     token = request.query_params.get("token") or request.headers.get("authorization", "").removeprefix("Bearer ")
-    u = core.auth(token)
-    if not u: return JSONResponse({"error": "Unauthorized"}, status_code=401)
+    u = core.auth(token) if token else None
+    if not u:
+        sid = request.cookies.get(SESSION_COOKIE)
+        sess = core.get_session(sid) if sid else None
+        u = sess["user_id"] if sess else None
+    if not u:
+        return JSONResponse({"error": "Unauthorized"}, status_code=401)
 
     async def gen():
         last = None
@@ -269,7 +442,7 @@ async def order_stream(order_id: str, request: Request):
 @app.post("/api/chat")
 async def chat_endpoint(request: Request):
     try:
-        u = req_uid(request)
+        u = req_uid(request, check_csrf=True)
         b = await request.json()
     except _HANDLED as e:
         return _handle_err(e)
@@ -277,8 +450,25 @@ async def chat_endpoint(request: Request):
     messages = b.get("messages", [])
     llm_overrides = b.get("llm") or {}
 
+    # Resolve Bearer token to route Genie's tool calls through our own /mcp endpoint
+    auth_hdr = request.headers.get("authorization", "")
+    bearer = auth_hdr[7:] if auth_hdr.startswith("Bearer ") else None
+    if not bearer:
+        sid = request.cookies.get(SESSION_COOKIE)
+        if sid:
+            bearer = _SESSION_MCP_TOKENS.get(core.sha(sid))
+
+    mcp_url = os.getenv("MCP_SELF_URL") or f"http://127.0.0.1:{request.url.port or 8000}/mcp"
+    executor = None
+    if bearer:
+        mcp_exe = agent.MCPToolExecutor(mcp_url, bearer)
+        if await mcp_exe.ping():
+            executor = mcp_exe
+
     async def gen():
-        async for ev in agent.stream_chat(u, messages, llm_overrides=llm_overrides):
+        if executor and executor.mcp_connected:
+            yield f"data: {json.dumps({'type': 'mcp_status', 'connected': True})}\n\n"
+        async for ev in agent.stream_chat(u, messages, llm_overrides=llm_overrides, executor=executor):
             yield f"data: {json.dumps(ev)}\n\n"
 
     return StreamingResponse(gen(), media_type="text/event-stream")
@@ -288,7 +478,7 @@ async def index():
     html_file = STATIC / "index.html"
     if html_file.exists():
         return HTMLResponse(html_file.read_text())
-    return HTMLResponse("<h1>Twiggy Genie API</h1><p>Static UI not found.</p>")
+    return HTMLResponse("<h1>Twiggy Genie API</h1><p>Next.js frontend runs on /</p>")
 
 # Mount official MCP Streamable HTTP app last so /mcp is served directly
 app.mount("/", mcp_app)

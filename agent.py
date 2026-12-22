@@ -2,6 +2,7 @@
 import json, os, re, time
 from datetime import datetime, timedelta, timezone
 from typing import Any, AsyncIterator, TypedDict
+import httpx
 from langgraph.graph import END, StateGraph
 from openai import AsyncOpenAI
 import core
@@ -242,6 +243,8 @@ def build_system_prompt(uid: int) -> str:
 
 class DirectToolExecutor:
     """Calls core.py directly using the exact same contract as the MCP tools."""
+    mcp_connected = False
+
     def __init__(self, uid: int):
         self.uid = uid
 
@@ -264,6 +267,70 @@ class DirectToolExecutor:
         if name == "cancel_order":
             return core.cancel(self.uid, args["order_id"])
         raise ValueError(f"Unknown tool: {name}")
+
+
+class MCPToolExecutor:
+    """Calls Twiggy's own /mcp Streamable HTTP endpoint using the user's Bearer token."""
+    def __init__(self, mcp_url: str, bearer_token: str):
+        self.mcp_url = mcp_url
+        self.bearer_token = bearer_token
+        self.mcp_connected = False
+        self._req_id = 0
+
+    async def ping(self) -> bool:
+        headers = {
+            "Authorization": f"Bearer {self.bearer_token}",
+            "Accept": "application/json, text/event-stream",
+            "Content-Type": "application/json",
+        }
+        payload = {
+            "jsonrpc": "2.0",
+            "id": 0,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {},
+                "clientInfo": {"name": "genie-web", "version": "1.0"},
+            },
+        }
+        try:
+            async with httpx.AsyncClient(timeout=5.0) as client:
+                r = await client.post(self.mcp_url, headers=headers, json=payload)
+                self.mcp_connected = r.status_code == 200
+        except Exception:
+            self.mcp_connected = False
+        return self.mcp_connected
+
+    async def call(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        self._req_id += 1
+        headers = {
+            "Authorization": f"Bearer {self.bearer_token}",
+            "Accept": "application/json, text/event-stream",
+            "Content-Type": "application/json",
+        }
+        payload = {
+            "jsonrpc": "2.0",
+            "id": self._req_id,
+            "method": "tools/call",
+            "params": {"name": name, "arguments": args},
+        }
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            r = await client.post(self.mcp_url, headers=headers, json=payload)
+            r.raise_for_status()
+            data = r.json()
+        self.mcp_connected = True
+        if "error" in data:
+            raise ValueError(data["error"].get("message", "MCP tool error"))
+        result = data.get("result", {})
+        if result.get("isError"):
+            content = result.get("content", [{}])
+            raise ValueError(content[0].get("text", "MCP tool failed"))
+        if "structuredContent" in result and result["structuredContent"] is not None:
+            return result["structuredContent"]
+        content = result.get("content", [])
+        if content and content[0].get("text"):
+            return json.loads(content[0]["text"])
+        return result
 
 class AgentState(TypedDict):
     convo: list[dict[str, Any]]
@@ -439,6 +506,7 @@ async def stream_chat(
         return
 
     exe = executor or DirectToolExecutor(uid)
+    mcp_connected = bool(getattr(exe, "mcp_connected", False))
     last_user = next((str(m.get("content", "")) for m in reversed(messages) if m.get("role") == "user"), "")
     asked = next((str(m.get("content", "")) for m in reversed(messages) if m.get("role") == "assistant"), "")
     pending = pending_confirmation(uid)
@@ -461,7 +529,7 @@ async def stream_chat(
         else:
             text = f"Your total is ₹{res['total']}, above ₹2,000. Reply 'yes' again to place it."
         yield {"type": "token", "text": text}
-        yield {"type": "done", "tool_calls": 1, "latency_ms": round((time.time() - t0) * 1000), "model": "none"}
+        yield {"type": "done", "tool_calls": 1, "latency_ms": round((time.time() - t0) * 1000), "model": "none", "mcp_connected": bool(getattr(exe, "mcp_connected", mcp_connected))}
         return
 
     client = AsyncOpenAI(api_key=api_key, base_url=base_url, max_retries=5)
@@ -497,4 +565,5 @@ async def stream_chat(
         "model": model,
         "prompt_tokens": final_state["prompt_tokens"],
         "completion_tokens": final_state["completion_tokens"],
+        "mcp_connected": bool(getattr(exe, "mcp_connected", False)),
     }

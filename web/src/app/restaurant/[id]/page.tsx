@@ -1,0 +1,149 @@
+"use client";
+
+import React, { useEffect, useState } from "react";
+import Link from "next/link";
+import { useParams, useRouter } from "next/navigation";
+import { ArrowLeft, Star, Clock, Flame, Plus, ShieldAlert } from "lucide-react";
+import { apiFetch, DishItem, RestaurantSummary } from "@/lib/api";
+import { FoodPhoto } from "@/components/FoodPhoto";
+import { useApp } from "@/components/AppProvider";
+
+export default function RestaurantMenuPage() {
+  const { id } = useParams<{ id: string }>();
+  const router = useRouter();
+  const { user, updateCartQty } = useApp();
+  const [restaurant, setRestaurant] = useState<RestaurantSummary | null>(null);
+  const [dishes, setDishes] = useState<DishItem[]>([]);
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [addingId, setAddingId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!id) return;
+    if (!user) {
+      setLoading(false);
+      return;
+    }
+    apiFetch<{ restaurant: RestaurantSummary; dishes: DishItem[] }>(`/api/restaurants/${id}/menu`)
+      .then((d) => {
+        setRestaurant(d.restaurant);
+        setDishes(d.dishes || []);
+      })
+      .catch((e) => setError(e.message))
+      .finally(() => setLoading(false));
+  }, [id, user]);
+
+  const handleAdd = async (dishId: string) => {
+    if (!user) return router.push("/login");
+    setAddingId(dishId);
+    setError("");
+    try {
+      await updateCartQty(dishId, 1);
+    } catch (e: any) {
+      setError(e.message);
+    } finally {
+      setAddingId(null);
+    }
+  };
+
+  if (!user && !loading) {
+    return (
+      <div className="mx-auto max-w-2xl px-4 py-20 text-center">
+        <ShieldAlert className="mx-auto h-10 w-10 text-brand" />
+        <h1 className="mt-4 text-2xl font-bold text-ink">Sign in to view personalized safe menus</h1>
+        <p className="mt-2 text-sm text-muted">
+          We filter every menu against your diet and allergen profile in real time.
+        </p>
+        <Link
+          href="/login"
+          className="mt-6 inline-block rounded-full bg-brand px-6 py-3 text-sm font-bold text-white"
+        >
+          Sign in
+        </Link>
+      </div>
+    );
+  }
+
+  return (
+    <div className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
+      <Link href="/" className="mb-6 inline-flex items-center gap-1.5 text-sm font-semibold text-zinc-600 hover:text-ink">
+        <ArrowLeft className="h-4 w-4" /> Back to restaurants
+      </Link>
+
+      {error && (
+        <div className="mb-6 rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+          {error}
+        </div>
+      )}
+
+      {loading ? (
+        <div className="h-56 animate-pulse rounded-3xl bg-zinc-100" />
+      ) : restaurant ? (
+        <>
+          <div className="mb-8 overflow-hidden rounded-[2rem] border border-zinc-100 bg-white shadow-card md:flex">
+            <FoodPhoto
+              texts={[restaurant.name, restaurant.cuisine]}
+              alt={restaurant.name}
+              className="h-52 w-full md:h-auto md:w-80"
+              showCredit
+            />
+            <div className="flex flex-1 flex-col justify-center p-6">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="rounded-full bg-brand-soft px-3 py-1 text-xs font-bold text-brand">
+                  {restaurant.cuisine}
+                </span>
+                <span className={`rounded-full px-3 py-1 text-xs font-bold ${restaurant.is_open_now ? "bg-emerald-50 text-emerald-700" : "bg-red-50 text-red-700"}`}>
+                  {restaurant.is_open_now ? "Open now" : "Closed"}
+                </span>
+              </div>
+              <h1 className="mt-3 text-3xl font-extrabold text-ink">{restaurant.name}</h1>
+              <div className="mt-3 flex flex-wrap items-center gap-5 text-sm text-zinc-600">
+                <span className="inline-flex items-center gap-1 font-semibold">
+                  <Star className="h-4 w-4 fill-emerald-600 text-emerald-600" /> {restaurant.rating}
+                </span>
+                <span className="inline-flex items-center gap-1 font-semibold">
+                  <Clock className="h-4 w-4 text-brand" /> ~{restaurant.eta_minutes} min
+                </span>
+                <span>{restaurant.open_hours}</span>
+              </div>
+            </div>
+          </div>
+
+          <h2 className="mb-4 text-xl font-bold text-ink">Safe menu ({dishes.length} dishes)</h2>
+          <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+            {dishes.map((d) => (
+              <div
+                key={d.dish_id}
+                className="group flex flex-col overflow-hidden rounded-3xl border border-zinc-100 bg-white shadow-card"
+              >
+                <FoodPhoto texts={[d.name, restaurant.cuisine]} alt={d.name} className="h-40 w-full" />
+                <div className="flex flex-1 flex-col p-4">
+                  <div className="flex items-start justify-between gap-2">
+                    <h3 className="text-sm font-bold text-ink">{d.name}</h3>
+                    <span className="shrink-0 text-sm font-extrabold text-ink">₹{d.price}</span>
+                  </div>
+                  <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-muted">
+                    <span className="inline-flex items-center gap-0.5">
+                      <Flame className="h-3 w-3 text-brand" /> Spice {d.spice_level}/5
+                    </span>
+                    <span>★ {d.rating}</span>
+                    {d.allergens.length > 0 && <span>· {d.allergens.join(", ")}</span>}
+                  </div>
+                  <button
+                    onClick={() => handleAdd(d.dish_id)}
+                    disabled={addingId === d.dish_id || !restaurant.is_open_now}
+                    className="mt-auto inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-brand-soft px-4 py-2.5 pt-3 text-xs font-bold text-brand transition hover:bg-brand hover:text-white disabled:opacity-40"
+                    style={{ marginTop: 14 }}
+                  >
+                    <Plus className="h-4 w-4" />
+                    {addingId === d.dish_id ? "Adding…" : "Add to cart"}
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </>
+      ) : null}
+    </div>
+  );
+}

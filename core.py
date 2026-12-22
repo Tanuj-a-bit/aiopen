@@ -75,7 +75,9 @@ class _DB:
     def _init_sqlite(self):
         self.conn.executescript("""
         CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, email TEXT UNIQUE, password TEXT, token TEXT UNIQUE,
-          profile TEXT, cart TEXT);
+          google_sub TEXT UNIQUE, onboarding_complete INTEGER DEFAULT 1, profile TEXT, cart TEXT);
+        CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, user_id INTEGER, csrf_token TEXT, expires REAL);
+        CREATE TABLE IF NOT EXISTS oauth_states(state TEXT PRIMARY KEY, nonce TEXT, code_verifier TEXT, expires REAL);
         CREATE TABLE IF NOT EXISTS confirmations(id TEXT PRIMARY KEY, user_id INTEGER, snapshot TEXT, expires REAL);
         CREATE TABLE IF NOT EXISTS orders(id TEXT PRIMARY KEY, user_id INTEGER, body TEXT, placed REAL, cancelled INTEGER DEFAULT 0);
         """)
@@ -85,7 +87,9 @@ class _DB:
             with self.conn.cursor() as cur:
                 cur.execute("""
                 CREATE TABLE IF NOT EXISTS users(id SERIAL PRIMARY KEY, email TEXT UNIQUE, password TEXT, token TEXT UNIQUE,
-                  profile TEXT, cart TEXT);
+                  google_sub TEXT UNIQUE, onboarding_complete INTEGER DEFAULT 1, profile TEXT, cart TEXT);
+                CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, user_id INTEGER, csrf_token TEXT, expires DOUBLE PRECISION);
+                CREATE TABLE IF NOT EXISTS oauth_states(state TEXT PRIMARY KEY, nonce TEXT, code_verifier TEXT, expires DOUBLE PRECISION);
                 CREATE TABLE IF NOT EXISTS confirmations(id TEXT PRIMARY KEY, user_id INTEGER, snapshot TEXT, expires DOUBLE PRECISION);
                 CREATE TABLE IF NOT EXISTS orders(id TEXT PRIMARY KEY, user_id INTEGER, body TEXT, placed DOUBLE PRECISION, cancelled INTEGER DEFAULT 0);
                 """)
@@ -157,6 +161,51 @@ class _DB:
             r = self.http.get("/orders", params={"select": "id,placed,cancelled,body", "user_id": f"eq.{params[0]}", "order": "placed.desc", "limit": 20})
             r.raise_for_status()
             return _Rows([(x["id"], x["placed"], x["cancelled"], x["body"]) for x in r.json()])
+        if s == "INSERT INTO users(email,password,token,google_sub,onboarding_complete,profile,cart) VALUES(?,?,?,?,?,?,?)":
+            email, password, token, google_sub, onboarding_complete, profile, cart = params
+            r = self.http.post("/users", json={"email": email, "password": password, "token": token, "google_sub": google_sub,
+                                               "onboarding_complete": onboarding_complete, "profile": profile, "cart": cart})
+            if r.status_code == 409:
+                raise sqlite3.IntegrityError(r.text)
+            r.raise_for_status()
+            return _Rows([])
+        if s == "SELECT id,onboarding_complete FROM users WHERE google_sub=?":
+            r = self.http.get("/users", params={"select": "id,onboarding_complete", "google_sub": f"eq.{params[0]}", "limit": 1})
+            r.raise_for_status()
+            return _Rows([(x["id"], x.get("onboarding_complete", 1)) for x in r.json()])
+        if s == "SELECT id,password,google_sub FROM users WHERE email=?":
+            r = self.http.get("/users", params={"select": "id,password,google_sub", "email": f"eq.{params[0]}", "limit": 1})
+            r.raise_for_status()
+            return _Rows([(x["id"], x.get("password"), x.get("google_sub")) for x in r.json()])
+        if s == "SELECT email,onboarding_complete,google_sub FROM users WHERE id=?":
+            r = self.http.get("/users", params={"select": "email,onboarding_complete,google_sub", "id": f"eq.{params[0]}", "limit": 1})
+            r.raise_for_status()
+            return _Rows([(x["email"], x.get("onboarding_complete", 1), x.get("google_sub")) for x in r.json()])
+        if s == "UPDATE users SET profile=?,onboarding_complete=1 WHERE id=?":
+            self.http.patch("/users", params={"id": f"eq.{params[1]}"}, json={"profile": params[0], "onboarding_complete": 1}).raise_for_status()
+            return _Rows([])
+        if s == "INSERT INTO sessions(id,user_id,csrf_token,expires) VALUES(?,?,?,?)":
+            sid, uid, csrf, expires = params
+            self.http.post("/sessions", json={"id": sid, "user_id": uid, "csrf_token": csrf, "expires": expires}).raise_for_status()
+            return _Rows([])
+        if s == "SELECT user_id,csrf_token,expires FROM sessions WHERE id=?":
+            r = self.http.get("/sessions", params={"select": "user_id,csrf_token,expires", "id": f"eq.{params[0]}", "limit": 1})
+            r.raise_for_status()
+            return _Rows([(x["user_id"], x["csrf_token"], x["expires"]) for x in r.json()])
+        if s == "DELETE FROM sessions WHERE id=?":
+            self.http.delete("/sessions", params={"id": f"eq.{params[0]}"}).raise_for_status()
+            return _Rows([])
+        if s == "INSERT INTO oauth_states(state,nonce,code_verifier,expires) VALUES(?,?,?,?)":
+            st, nonce, verifier, expires = params
+            self.http.post("/oauth_states", json={"state": st, "nonce": nonce, "code_verifier": verifier, "expires": expires}).raise_for_status()
+            return _Rows([])
+        if s == "SELECT nonce,code_verifier,expires FROM oauth_states WHERE state=?":
+            r = self.http.get("/oauth_states", params={"select": "nonce,code_verifier,expires", "state": f"eq.{params[0]}", "limit": 1})
+            r.raise_for_status()
+            return _Rows([(x["nonce"], x["code_verifier"], x["expires"]) for x in r.json()])
+        if s == "DELETE FROM oauth_states WHERE state=?":
+            self.http.delete("/oauth_states", params={"state": f"eq.{params[0]}"}).raise_for_status()
+            return _Rows([])
         raise NotImplementedError(f"Unsupported Supabase query: {s}")
 
     def execute(self, sql, params=()):
@@ -357,8 +406,92 @@ def cancel(uid, order_id):
 
 def get_profile(uid):
     p, _ = load(uid)
-    row = db.execute("SELECT email FROM users WHERE id=?", (uid,)).fetchone()
-    return {**p, "email": row[0] if row else None}
+    row = db.execute("SELECT email,onboarding_complete,google_sub FROM users WHERE id=?", (uid,)).fetchone()
+    return {
+        **p,
+        "email": row[0] if row else None,
+        "onboarding_complete": bool(row[1]) if row else True,
+        "auth_provider": "google" if (row and row[2]) else "password",
+    }
+
+def create_session(uid, ttl_seconds=7 * 86400):
+    sid = secrets.token_urlsafe(32)
+    csrf = secrets.token_urlsafe(24)
+    expires = time.time() + ttl_seconds
+    with db:
+        db.execute("INSERT INTO sessions(id,user_id,csrf_token,expires) VALUES(?,?,?,?)", (sha(sid), uid, csrf, expires))
+    return sid, csrf, expires
+
+def get_session(sid):
+    if not sid:
+        return None
+    row = db.execute("SELECT user_id,csrf_token,expires FROM sessions WHERE id=?", (sha(sid),)).fetchone()
+    if not row:
+        return None
+    if row[2] <= time.time():
+        with db:
+            db.execute("DELETE FROM sessions WHERE id=?", (sha(sid),))
+        return None
+    return {"user_id": row[0], "csrf_token": row[1], "expires": row[2]}
+
+def delete_session(sid):
+    if not sid:
+        return
+    with db:
+        db.execute("DELETE FROM sessions WHERE id=?", (sha(sid),))
+
+def create_oauth_state(state, nonce, code_verifier, ttl_seconds=600):
+    with db:
+        db.execute("INSERT INTO oauth_states(state,nonce,code_verifier,expires) VALUES(?,?,?,?)",
+                   (state, nonce, code_verifier, time.time() + ttl_seconds))
+
+def consume_oauth_state(state):
+    if not state:
+        return None
+    row = db.execute("SELECT nonce,code_verifier,expires FROM oauth_states WHERE state=?", (state,)).fetchone()
+    if row:
+        with db:
+            db.execute("DELETE FROM oauth_states WHERE state=?", (state,))
+    if not row or row[2] <= time.time():
+        return None
+    return {"nonce": row[0], "code_verifier": row[1]}
+
+def find_or_create_google_user(sub, email):
+    """Identify Google users strictly by sub. Never auto-link to a password account."""
+    if not sub:
+        raise ValueError("Missing Google subject identifier")
+    existing = db.execute("SELECT id,onboarding_complete FROM users WHERE google_sub=?", (sub,)).fetchone()
+    if existing:
+        return existing[0], not bool(existing[1])
+    if email:
+        by_email = db.execute("SELECT id,password,google_sub FROM users WHERE email=?", (email,)).fetchone()
+        if by_email and by_email[1] and not by_email[2]:
+            raise ValueError("An account with this email already exists using a password. Please sign in with email and password.")
+    local = [r for r in R.values() if r["city"] == "Bengaluru"]
+    default_profile = {
+        "diet": "veg",
+        "allergens": [],
+        "city": "Bengaluru",
+        "budget": 500,
+        "address": None,
+        "lat": sum(r["lat"] for r in local) / len(local),
+        "lng": sum(r["lng"] for r in local) / len(local),
+    }
+    token = secrets.token_urlsafe(32)
+    with db:
+        db.execute(
+            "INSERT INTO users(email,password,token,google_sub,onboarding_complete,profile,cart) VALUES(?,?,?,?,?,?,?)",
+            (email, None, sha(token), sub, 0, json.dumps(default_profile), json.dumps(empty())),
+        )
+    uid = db.execute("SELECT id,onboarding_complete FROM users WHERE google_sub=?", (sub,)).fetchone()[0]
+    return uid, True
+
+def rotate_mcp_token(uid):
+    """Issue a fresh MCP bearer token for a user."""
+    token = secrets.token_urlsafe(32)
+    with db:
+        db.execute("UPDATE users SET token=? WHERE id=?", (sha(token), uid))
+    return token
 
 def update_profile(uid, updates):
     p, c = load(uid)
@@ -383,7 +516,7 @@ def update_profile(uid, updates):
     if "address" in updates:
         p["address"] = updates["address"]
     with db:
-        db.execute("UPDATE users SET profile=? WHERE id=?", (json.dumps(p), uid))
+        db.execute("UPDATE users SET profile=?,onboarding_complete=1 WHERE id=?", (json.dumps(p), uid))
     return get_profile(uid)
 
 def restaurant_summary(p, r):  # description deliberately omitted (prompt injection)

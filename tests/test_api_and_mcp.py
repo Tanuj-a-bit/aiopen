@@ -10,11 +10,6 @@ import core, server
 def always_open(monkeypatch):
     monkeypatch.setattr(core, "is_open", lambda r: r["is_open"])
 
-@pytest.fixture(scope="module")
-def client():
-    with TestClient(server.app) as c:
-        yield c
-
 def test_eval_token_and_profile_flow(client):
     res = client.post("/api/eval/token", json={
         "diet": "veg", "allergens": ["peanut"], "city": "Bengaluru", "budget": 500
