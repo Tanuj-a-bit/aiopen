@@ -8,6 +8,8 @@ import { apiFetch, DishItem, RestaurantSummary } from "@/lib/api";
 import { FoodPhoto } from "@/components/FoodPhoto";
 import { useApp } from "@/components/AppProvider";
 
+const DISH_PAGE_SIZE = 9;
+
 export default function RestaurantMenuPage() {
   const { id } = useParams<{ id: string }>();
   const router = useRouter();
@@ -17,6 +19,7 @@ export default function RestaurantMenuPage() {
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const [addingId, setAddingId] = useState<string | null>(null);
+  const [visibleDishes, setVisibleDishes] = useState<number>(DISH_PAGE_SIZE);
 
   useEffect(() => {
     if (!id) return;
@@ -132,7 +135,7 @@ export default function RestaurantMenuPage() {
             Menu ({dishes.filter((d) => d.safe !== false).length} orderable · {dishes.length} total)
           </h2>
           <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
-            {dishes.map((d) => {
+            {dishes.slice(0, visibleDishes).map((d) => {
               const canOrder = d.safe !== false && restaurant.is_open_now;
               return (
                 <div
@@ -176,6 +179,26 @@ export default function RestaurantMenuPage() {
               );
             })}
           </div>
+
+          {dishes.length > DISH_PAGE_SIZE && (
+            <div className="mt-8 flex items-center justify-center gap-3">
+              {visibleDishes < dishes.length ? (
+                <button
+                  onClick={() => setVisibleDishes((n) => Math.min(n + DISH_PAGE_SIZE, dishes.length))}
+                  className="rounded-full bg-ink px-6 py-3 text-sm font-bold text-white transition hover:bg-zinc-800"
+                >
+                  Show more dishes ({dishes.length - visibleDishes} left)
+                </button>
+              ) : (
+                <button
+                  onClick={() => setVisibleDishes(DISH_PAGE_SIZE)}
+                  className="rounded-full border border-zinc-200 bg-white px-6 py-3 text-sm font-semibold text-zinc-700 transition hover:border-brand hover:text-brand"
+                >
+                  Show fewer dishes
+                </button>
+              )}
+            </div>
+          )}
         </>
       ) : null}
     </div>

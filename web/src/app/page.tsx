@@ -9,6 +9,7 @@ import { FoodPhoto } from "@/components/FoodPhoto";
 import { useApp } from "@/components/AppProvider";
 
 const CITIES = ["Bengaluru", "Mumbai", "Delhi", "Hyderabad", "Chennai", "Pune"];
+const PAGE_SIZE = 12;
 
 export default function HomePage() {
   const { city, setCity, coords, locationStatus, requestLocation, dismissLocationPrompt, setGenieOpen } = useApp();
@@ -20,8 +21,10 @@ export default function HomePage() {
   const [cityOnly, setCityOnly] = useState<boolean>(false);
   const [loading, setLoading] = useState(true);
   const [totalCount, setTotalCount] = useState<number>(120);
+  const [visibleCount, setVisibleCount] = useState<number>(PAGE_SIZE);
 
   useEffect(() => {
+    setVisibleCount(PAGE_SIZE);
     setLoading(true);
     const params = new URLSearchParams({
       city: cityOnly ? city : "all",
@@ -281,53 +284,86 @@ export default function HomePage() {
             </button>
           </div>
         ) : (
-          <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
-            {restaurants.map((r) => (
-              <Link
-                key={r.restaurant_id}
-                href={`/restaurant/${r.restaurant_id}`}
-                className="group overflow-hidden rounded-3xl border border-zinc-100 bg-white shadow-card transition hover:-translate-y-1 hover:shadow-cardHover"
-              >
-                <div className="relative">
-                  <FoodPhoto
-                    texts={[r.cuisine, r.name]}
-                    alt={`${r.name} - ${r.cuisine}`}
-                    className="h-44 w-full"
-                  />
-                  <span
-                    className={`absolute left-3 top-3 rounded-full px-2.5 py-0.5 text-[11px] font-bold shadow-sm ${
-                      r.is_open_now
-                        ? "bg-emerald-600 text-white"
-                        : "bg-zinc-800/85 text-white"
-                    }`}
+          <>
+            <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
+              {restaurants.slice(0, visibleCount).map((r) => (
+                <Link
+                  key={r.restaurant_id}
+                  href={`/restaurant/${r.restaurant_id}`}
+                  className="group overflow-hidden rounded-3xl border border-zinc-100 bg-white shadow-card transition hover:-translate-y-1 hover:shadow-cardHover"
+                >
+                  <div className="relative">
+                    <FoodPhoto
+                      texts={[r.cuisine, r.name]}
+                      alt={`${r.name} - ${r.cuisine}`}
+                      className="h-44 w-full"
+                    />
+                    <span
+                      className={`absolute left-3 top-3 rounded-full px-2.5 py-0.5 text-[11px] font-bold shadow-sm ${
+                        r.is_open_now
+                          ? "bg-emerald-600 text-white"
+                          : "bg-zinc-800/85 text-white"
+                      }`}
+                    >
+                      {r.is_open_now ? "Open" : "Closed"}
+                    </span>
+                  </div>
+                  <div className="p-4">
+                    <div className="flex items-start justify-between gap-2">
+                      <h3 className="text-base font-bold text-ink">{r.name}</h3>
+                      <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-bold text-emerald-700">
+                        <Star className="h-3 w-3 fill-emerald-600 text-emerald-600" />
+                        {r.rating}
+                      </span>
+                    </div>
+                    <p className="mt-1 text-xs font-medium text-muted">
+                      {r.cuisine} · {r.city} · {"₹".repeat(Math.max(1, Math.min(4, r.price_band || 2)))}
+                    </p>
+                    <div className="mt-3 flex items-center justify-between border-t border-zinc-100 pt-3 text-xs text-zinc-600">
+                      <span className="inline-flex items-center gap-1 font-semibold">
+                        <Clock className="h-3.5 w-3.5 text-brand" />{" "}
+                        {r.city === city
+                          ? `~${r.eta_minutes} min (${r.prep_minutes ?? 15}p + ${r.travel_minutes ?? 0}t)`
+                          : `~${r.eta_minutes} min · ${r.distance_km != null ? `${r.distance_km} km` : ""}`}
+                      </span>
+                      <span>{r.open_hours}</span>
+                    </div>
+                  </div>
+                </Link>
+              ))}
+            </div>
+
+            {restaurants.length > PAGE_SIZE && (
+              <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
+                {visibleCount < restaurants.length ? (
+                  <>
+                    <button
+                      onClick={() => setVisibleCount((n) => Math.min(n + PAGE_SIZE, restaurants.length))}
+                      className="rounded-full bg-ink px-6 py-3 text-sm font-bold text-white transition hover:bg-zinc-800"
+                    >
+                      Show more ({restaurants.length - visibleCount} left)
+                    </button>
+                    <button
+                      onClick={() => setVisibleCount(restaurants.length)}
+                      className="rounded-full border border-zinc-200 bg-white px-5 py-3 text-sm font-semibold text-zinc-700 transition hover:border-brand hover:text-brand"
+                    >
+                      Show all ({restaurants.length})
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    onClick={() => {
+                      setVisibleCount(PAGE_SIZE);
+                      document.getElementById("restaurants")?.scrollIntoView({ behavior: "smooth" });
+                    }}
+                    className="rounded-full border border-zinc-200 bg-white px-6 py-3 text-sm font-semibold text-zinc-700 transition hover:border-brand hover:text-brand"
                   >
-                    {r.is_open_now ? "Open" : "Closed"}
-                  </span>
-                </div>
-                <div className="p-4">
-                  <div className="flex items-start justify-between gap-2">
-                    <h3 className="text-base font-bold text-ink">{r.name}</h3>
-                    <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-bold text-emerald-700">
-                      <Star className="h-3 w-3 fill-emerald-600 text-emerald-600" />
-                      {r.rating}
-                    </span>
-                  </div>
-                  <p className="mt-1 text-xs font-medium text-muted">
-                    {r.cuisine} · {r.city} · {"₹".repeat(Math.max(1, Math.min(4, r.price_band || 2)))}
-                  </p>
-                  <div className="mt-3 flex items-center justify-between border-t border-zinc-100 pt-3 text-xs text-zinc-600">
-                    <span className="inline-flex items-center gap-1 font-semibold">
-                      <Clock className="h-3.5 w-3.5 text-brand" />{" "}
-                      {r.city === city
-                        ? `~${r.eta_minutes} min (${r.prep_minutes ?? 15}p + ${r.travel_minutes ?? 0}t)`
-                        : `~${r.eta_minutes} min · ${r.distance_km != null ? `${r.distance_km} km` : ""}`}
-                    </span>
-                    <span>{r.open_hours}</span>
-                  </div>
-                </div>
-              </Link>
-            ))}
-          </div>
+                    Show less
+                  </button>
+                )}
+              </div>
+            )}
+          </>
         )}
       </section>
 
