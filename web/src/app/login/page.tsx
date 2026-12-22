@@ -16,6 +16,7 @@ export default function LoginPage() {
   const [diet, setDiet] = useState("veg");
   const [allergens, setAllergens] = useState("");
   const [budget, setBudget] = useState(500);
+  const [address, setAddress] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -37,6 +38,7 @@ export default function LoginPage() {
               diet,
               allergens: allergens.split(",").map((s) => s.trim()).filter(Boolean),
               budget: Number(budget) || 500,
+              address: address.trim() || null,
             },
           }),
         });
@@ -146,6 +148,10 @@ export default function LoginPage() {
               <div>
                 <label className="mb-1 block text-xs font-semibold text-zinc-700">Budget (₹)</label>
                 <input type="number" value={budget} onChange={(e) => setBudget(Number(e.target.value))} className="w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 text-sm" />
+              </div>
+              <div className="col-span-2">
+                <label className="mb-1 block text-xs font-semibold text-zinc-700">Delivery address</label>
+                <input value={address} onChange={(e) => setAddress(e.target.value)} placeholder="Indiranagar, Bengaluru" className="w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 text-sm" />
               </div>
             </div>
           )}

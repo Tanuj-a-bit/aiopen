@@ -141,3 +141,25 @@ def test_web_ui_and_chat_endpoint(client):
                        json={"messages": [{"role": "user", "content": "hi"}]})
     assert chat.status_code == 200
     assert "data: " in chat.text
+
+def test_per_user_cart_and_order_isolation(client):
+    u1_tok = client.post("/api/eval/token", json={"diet": "nonveg", "allergens": [], "city": "Bengaluru", "address": "MG Road"}).json()["token"]
+    u2_tok = client.post("/api/eval/token", json={"diet": "veg", "allergens": [], "city": "Bengaluru", "address": "Koramangala"}).json()["token"]
+    h1 = {"Authorization": f"Bearer {u1_tok}"}
+    h2 = {"Authorization": f"Bearer {u2_tok}"}
+
+    open_d = next(d for d in core.D.values()
+                  if core.R[d["restaurant_id"]]["city"] == "Bengaluru" and core.R[d["restaurant_id"]]["is_open"])
+    client.post("/api/cart/items", headers=h1, json={"dish_id": open_d["id"], "quantity": 1})
+
+    # User 2's cart must remain empty
+    assert client.get("/api/cart", headers=h2).json()["items"] == []
+
+    # User 1 places an order
+    cid = client.post("/api/orders/preview", headers=h1).json()["confirmation_id"]
+    oid = client.post("/api/orders", headers=h1, json={"confirmation_id": cid}).json()["order_id"]
+
+    # User 2 cannot track, list, or cancel User 1's order
+    assert client.get(f"/api/orders/{oid}", headers=h2).status_code == 400
+    assert client.post(f"/api/orders/{oid}/cancel", headers=h2).status_code == 400
+    assert client.get("/api/orders", headers=h2).json()["orders"] == []
