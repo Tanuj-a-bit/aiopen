@@ -500,5 +500,63 @@ function toggleVoice(){
 
 init();
 </script>
+<style>
+  :root { --bg:#f6f6f8; --panel:#fff; --panel2:#f1f1f4; --border:#e6e6eb; --text:#22242b; --muted:#6b6e7a; --accent:#e8590c; --accent2:#ff7a2f; }
+  header { box-shadow:0 2px 12px rgba(0,0,0,.06); z-index:2; }
+  button { border-radius:10px; font-weight:600; }
+  button.danger { color:#c92a2a; }
+  .tool-chip summary { color:#1c64c4; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(220px,1fr)); gap:18px; align-content:start; }
+  .rest-card { background:#fff; border:0; border-radius:18px; padding:12px; box-shadow:0 2px 10px rgba(0,0,0,.07); transition:transform .15s; }
+  .rest-card:hover { transform:translateY(-3px); box-shadow:0 10px 24px rgba(0,0,0,.12); }
+  .food-img { display:grid; place-items:center; height:140px; margin-bottom:10px; border-radius:12px; font-size:42px;
+              background:#ffe8d9 center/cover no-repeat; }
+  .cart-item .food-img { width:48px; height:48px; flex:none; margin:0 10px 0 0; font-size:20px; }
+  .cats { display:flex; gap:16px; overflow-x:auto; flex:none; padding:4px 0 12px; }
+  .cats button { border:0; background:none; padding:0; min-width:84px; }
+  .cats .food-img { width:76px; height:76px; border-radius:50%; margin:0 auto 6px; }
+  .credit { font-size:11px; color:var(--muted); padding:4px 20px; }
+</style>
+<script>
+// Photos are the lead images of Wikipedia articles, loaded in the visitor's browser
+const PHOTOS = [['dosa','Dosa'],['idli','Idli'],['biryani','Biryani'],['paneer','Paneer tikka'],['butter chicken','Butter chicken'],
+  ['fried rice','Fried rice'],['noodle','Chow mein'],['momo','Momo (food)'],['pizza','Pizza'],['burger','Hamburger'],['samosa','Samosa'],
+  ['gulab','Gulab jamun'],['rasmalai','Ras malai'],['ice cream','Ice cream'],['kulfi','Kulfi'],['kebab','Kebab'],['tikka','Chicken tikka'],
+  ['naan','Naan'],['paratha','Paratha'],['dal','Dal'],['pasta','Pasta'],['sandwich','Sandwich'],['salad','Salad'],['lassi','Lassi'],
+  ['coffee','Coffee'],['chaat','Chaat'],['south indian','South Indian cuisine'],['north indian','North Indian cuisine'],
+  ['chinese','Indian Chinese cuisine'],['dessert','Dessert'],['italian','Italian cuisine'],['street','Street food']];
+const cache = {};
+function photo(el, ...texts){
+  let hit;
+  for (const t of texts) if ((hit = PHOTOS.find(p => new RegExp('\\b' + p[0], 'i').test(t)))) break;
+  const title = hit ? hit[1] : 'Thali';
+  el.textContent = '🍽️';
+  cache[title] ||= fetch('https://en.wikipedia.org/api/rest_v1/page/summary/' + encodeURIComponent(title))
+    .then(r => r.ok ? r.json() : {}).then(j => j.thumbnail?.source).catch(() => null);
+  cache[title].then(src => { if (src) { el.style.backgroundImage = `url("${src}")`; el.textContent = ''; } });
+}
+function decorate(){
+  document.querySelectorAll('.rest-card, .cart-item').forEach(card => {
+    if (card.querySelector('.food-img')) return;
+    const img = document.createElement('div'); img.className = 'food-img';
+    photo(img, card.querySelector('strong')?.textContent || '', card.textContent);
+    card.prepend(img);
+  });
+}
+new MutationObserver(decorate).observe(document.body, {childList:true, subtree:true});
+const cats = document.createElement('div'); cats.className = 'cats';
+['Biryani','South Indian','North Indian','Chinese','Desserts'].forEach(name => {
+  const b = document.createElement('button'), img = document.createElement('div');
+  img.className = 'food-img'; photo(img, name);
+  b.append(img, name);
+  b.onclick = () => { restSearch.value = name; loadRestaurants(); };
+  cats.append(b);
+});
+browseGrid.before(cats);
+const credit = document.createElement('div'); credit.className = 'credit';
+credit.innerHTML = 'Food photos are illustrative, from <a href="https://commons.wikimedia.org" target="_blank" rel="noopener">Wikipedia / Wikimedia Commons</a>.';
+browseGrid.after(credit);
+decorate();
+</script>
 </body>
 </html>
