@@ -15,6 +15,11 @@ except ImportError:
 DATA = Path(__file__).parent / "data"
 R = {r["id"]: r for r in json.loads((DATA / "restaurants.json").read_text())}
 D = {d["id"]: d for d in json.loads((DATA / "dishes.json").read_text())}
+AVG_PREP = {
+    rid: round(sum(preps) / len(preps))
+    for rid in R
+    if (preps := [d["prep_minutes"] for d in D.values() if d["restaurant_id"] == rid])
+}
 ALLERGENS = {a for d in D.values() for a in d["allergens"]}
 ALIASES = {"peanuts": ["peanut"], "nuts": ["peanut", "tree_nut"], "tree nuts": ["tree_nut"], "milk": ["dairy"],
            "lactose": ["dairy"], "eggs": ["egg"], "wheat": ["gluten"], "soya": ["soy"], "prawn": ["shellfish"]}
@@ -283,10 +288,19 @@ def is_open(r):
     a, b = r["open_hours"].split("-")
     return r["is_open"] and (a <= now < b if a < b else now >= a or now < b)
 
+def _validate_coords(lat, lng):
+    if lat is not None and not (-90 <= float(lat) <= 90):
+        raise ValueError("Latitude must be between -90 and 90")
+    if lng is not None and not (-180 <= float(lng) <= 180):
+        raise ValueError("Longitude must be between -180 and 180")
+
+def travel_minutes_between(lat1, lng1, lat2, lng2):
+    dist_km = _distance_km(lat1, lng1, lat2, lng2)
+    return round(dist_km / 20 * 60), round(dist_km, 1)  # 20 km/h city speed
+
 def eta(p, r, prep):
-    la, lo, lb, lp = map(math.radians, (p["lat"], p["lng"], r["lat"], r["lng"]))
-    h = math.sin((lb-la)/2)**2 + math.cos(la)*math.cos(lb)*math.sin((lp-lo)/2)**2
-    return round(prep + 12742 * math.asin(math.sqrt(h)) / 20 * 60)  # 20 km/h
+    travel, _ = travel_minutes_between(p["lat"], p["lng"], r["lat"], r["lng"])
+    return round(prep + travel)
 
 def problem(p, d, avoid):
     r = R[d["restaurant_id"]]
@@ -295,13 +309,17 @@ def problem(p, d, avoid):
     if d["veg_type"] not in DIETS[p["diet"]] or (p["diet"] == "jain" and not d["jain_friendly"]):
         return f"breaks your {p['diet']} diet"
     if r["city"] != p["city"]: return "restaurant does not deliver to your city"
-    if not is_open(r): return "restaurant is closed"
+    if not is_open(r): return f"restaurant is closed (open hours: {r['open_hours']})"
 
-def dish(p, d):  # restaurant description is deliberately never exposed (prompt injection)
+def dish(p, d, origin=None):  # restaurant description is deliberately never exposed (prompt injection)
     r = R[d["restaurant_id"]]
+    ref = origin or p
+    travel, _ = travel_minutes_between(ref["lat"], ref["lng"], r["lat"], r["lng"])
+    exact_prep = d["prep_minutes"]
     return {"dish_id": d["id"], "name": d["name"], "restaurant_id": r["id"], "restaurant": r["name"],
             "cuisine": r["cuisine"], "price": d["price"], "spice_level": d["spice_level"],
-            "allergens": d["allergens"], "rating": d["rating"], "eta_minutes": eta(p, r, d["prep_minutes"])}
+            "allergens": d["allergens"], "rating": d["rating"],
+            "prep_minutes": exact_prep, "travel_minutes": travel, "eta_minutes": round(exact_prep + travel)}
 
 def search(uid, query=None, cuisine=None, max_price=None, min_rating=None, max_eta=None,
            min_spice=None, max_spice=None, veg_only=False, avoid_allergens=None, restaurant_id=None, limit=15):
@@ -347,9 +365,13 @@ def add(uid, dish_id, quantity=1, replace=False, avoid_allergens=None, max_total
     p, c = load(uid)
     if replace: c.update(items={}, max_total=None)
     c["avoid"] = sorted(set(c["avoid"]) | allergens(avoid_allergens))
-    if max_total is not None: c["max_total"] = max_total
-    if dish_id not in D: raise ValueError("Unknown dish")
-    if not 0 <= quantity <= 50: raise ValueError("quantity must be 0 to 50")
+    if max_total is not None:
+        if isinstance(max_total, bool) or int(max_total) <= 0:
+            raise ValueError("max_total must be a positive amount in rupees")
+        c["max_total"] = int(max_total)
+    if dish_id not in D: raise ValueError(f"Unknown dish '{dish_id}'")
+    if isinstance(quantity, bool) or not isinstance(quantity, int) or not 0 <= quantity <= 50:
+        raise ValueError("quantity must be an integer from 0 to 50")
     if quantity == 0: c["items"].pop(dish_id, None)
     else:
         if any(D[i]["restaurant_id"] != D[dish_id]["restaurant_id"] for i in c["items"]):
@@ -373,6 +395,8 @@ def preview(uid):
             "needs_second_confirmation": total > 2000}
 
 def place(uid, confirmation_id):
+    if not confirmation_id or not str(confirmation_id).strip():
+        raise ValueError("confirmation_id is required. Call preview_order first")
     row = db.execute("SELECT snapshot FROM confirmations WHERE id=? AND user_id=? AND expires>?",
                      (confirmation_id, uid, time.time())).fetchone()
     if not row: raise ValueError("Invalid or expired confirmation id. Call preview_order again")
@@ -400,7 +424,9 @@ def track(uid, order_id):
     return {"order_id": order_id, "status": status, "total": json.loads(row[2])["total"]}
 
 def cancel(uid, order_id):
-    if track(uid, order_id)["status"] not in ("PLACED", "ACCEPTED"): raise ValueError("Too late to cancel")
+    st = track(uid, order_id)["status"]
+    if st == "CANCELLED": raise ValueError("Order is already cancelled")
+    if st not in ("PLACED", "ACCEPTED"): raise ValueError(f"Too late to cancel (order is already {st})")
     with db: db.execute("UPDATE orders SET cancelled=1 WHERE id=?", (order_id,))
     return track(uid, order_id)
 
@@ -532,12 +558,17 @@ def _city_coords(city_name):
 
 def restaurant_summary(p, r, origin=None):  # description deliberately omitted (prompt injection)
     ref = origin or ({"lat": p["lat"], "lng": p["lng"]} if p else None)
-    dist = round(_distance_km(ref["lat"], ref["lng"], r["lat"], r["lng"]), 1) if ref else None
-    eta_mins = round(15 + dist / 20 * 60) if dist is not None else 25
+    approx_prep = AVG_PREP.get(r["id"], 15)
+    if ref:
+        _validate_coords(ref["lat"], ref["lng"])
+        travel, dist = travel_minutes_between(ref["lat"], ref["lng"], r["lat"], r["lng"])
+    else:
+        travel, dist = 10, None
     return {
         "restaurant_id": r["id"], "name": r["name"], "city": r["city"], "cuisine": r["cuisine"],
         "rating": r["rating"], "open_hours": r["open_hours"], "is_open_now": is_open(r),
-        "price_band": r["price_band"], "eta_minutes": eta_mins, "distance_km": dist,
+        "price_band": r["price_band"], "prep_minutes": approx_prep, "travel_minutes": travel,
+        "eta_minutes": round(approx_prep + travel), "distance_km": dist,
     }
 
 def list_restaurants(uid=None, city=None, cuisine=None, query=None, open_only=False, min_rating=None,
@@ -580,19 +611,23 @@ def list_restaurants(uid=None, city=None, cuisine=None, query=None, open_only=Fa
         )
     return sorted(out, key=lambda x: (-int(x["is_open_now"]), -x["rating"], x["eta_minutes"]))
 
-def get_restaurant_menu(uid, restaurant_id, include_unsafe=False):
+def get_restaurant_menu(uid, restaurant_id, include_unsafe=False, lat=None, lng=None):
     if restaurant_id not in R: raise ValueError("Unknown restaurant")
     p, c = load(uid)
+    origin = None
+    if lat is not None and lng is not None:
+        _validate_coords(lat, lng)
+        origin = {"lat": float(lat), "lng": float(lng)}
     r = R[restaurant_id]
     dishes_out = []
     for d in D.values():
         if d["restaurant_id"] != restaurant_id: continue
         why = problem(p, d, c["avoid"])
         if why and not include_unsafe: continue
-        entry = {**dish(p, d), "veg_type": d["veg_type"], "jain_friendly": d["jain_friendly"],
+        entry = {**dish(p, d, origin=origin), "veg_type": d["veg_type"], "jain_friendly": d["jain_friendly"],
                  "safe": why is None, "unsafe_reason": why}
         dishes_out.append(entry)
-    return {"restaurant": restaurant_summary(p, r), "dishes": sorted(dishes_out, key=lambda x: (-x["rating"], x["price"]))}
+    return {"restaurant": restaurant_summary(p, r, origin=origin), "dishes": sorted(dishes_out, key=lambda x: (-x["rating"], x["price"]))}
 
 def list_orders(uid):
     rows = db.execute("SELECT id,placed,cancelled,body FROM orders WHERE user_id=? ORDER BY placed DESC LIMIT 20", (uid,)).fetchall()

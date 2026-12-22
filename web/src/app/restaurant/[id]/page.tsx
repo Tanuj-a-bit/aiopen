@@ -11,7 +11,7 @@ import { useApp } from "@/components/AppProvider";
 export default function RestaurantMenuPage() {
   const { id } = useParams<{ id: string }>();
   const router = useRouter();
-  const { user, updateCartQty } = useApp();
+  const { user, coords, updateCartQty } = useApp();
   const [restaurant, setRestaurant] = useState<RestaurantSummary | null>(null);
   const [dishes, setDishes] = useState<DishItem[]>([]);
   const [error, setError] = useState("");
@@ -24,14 +24,15 @@ export default function RestaurantMenuPage() {
       setLoading(false);
       return;
     }
-    apiFetch<{ restaurant: RestaurantSummary; dishes: DishItem[] }>(`/api/restaurants/${id}/menu`)
+    const qs = coords ? `?lat=${coords.lat}&lng=${coords.lng}` : "";
+    apiFetch<{ restaurant: RestaurantSummary; dishes: DishItem[] }>(`/api/restaurants/${id}/menu${qs}`)
       .then((d) => {
         setRestaurant(d.restaurant);
         setDishes(d.dishes || []);
       })
       .catch((e) => setError(e.message))
       .finally(() => setLoading(false));
-  }, [id, user]);
+  }, [id, user, coords]);
 
   const handleAdd = async (dishId: string) => {
     if (!user) return router.push("/login");
@@ -127,6 +128,9 @@ export default function RestaurantMenuPage() {
                       <Flame className="h-3 w-3 text-brand" /> Spice {d.spice_level}/5
                     </span>
                     <span>★ {d.rating}</span>
+                    <span>
+                      · {d.eta_minutes}m ({d.prep_minutes ?? 0}m prep + {d.travel_minutes ?? 0}m travel)
+                    </span>
                     {d.allergens.length > 0 && <span>· {d.allergens.join(", ")}</span>}
                   </div>
                   <button

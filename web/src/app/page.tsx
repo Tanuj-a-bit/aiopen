@@ -319,8 +319,8 @@ export default function HomePage() {
                     <span className="inline-flex items-center gap-1 font-semibold">
                       <Clock className="h-3.5 w-3.5 text-brand" />{" "}
                       {r.city === city
-                        ? `${r.eta_minutes} min`
-                        : `${r.distance_km != null ? `${r.distance_km} km` : `${r.eta_minutes} min`}`}
+                        ? `~${r.eta_minutes} min (${r.prep_minutes ?? 15}p + ${r.travel_minutes ?? 0}t)`
+                        : `~${r.eta_minutes} min · ${r.distance_km != null ? `${r.distance_km} km` : ""}`}
                     </span>
                     <span>{r.open_hours}</span>
                   </div>

@@ -103,7 +103,10 @@ export default function CartPage() {
                 <FoodPhoto texts={[it.name, it.cuisine]} alt={it.name} className="h-20 w-20 shrink-0 rounded-2xl" />
                 <div className="flex-1">
                   <p className="text-sm font-bold text-ink">{it.name}</p>
-                  <p className="text-xs text-muted">{it.restaurant} · ₹{it.price}</p>
+                  <p className="text-xs text-muted">
+                    {it.restaurant} · ₹{it.price}
+                    {it.prep_minutes != null && ` · ${it.prep_minutes}m prep + ${it.travel_minutes ?? 0}m travel`}
+                  </p>
                 </div>
                 <div className="flex items-center gap-2 rounded-full bg-zinc-100 p-1">
                   <button

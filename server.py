@@ -21,6 +21,7 @@ _SESSION_MCP_TOKENS: dict[str, str] = {}
 class Dish(BaseModel):
     dish_id: str; name: str; restaurant_id: str; restaurant: str; cuisine: str; price: int
     spice_level: int; allergens: list[str]; rating: float; eta_minutes: int
+    prep_minutes: int | None = None; travel_minutes: int | None = None
 class Dishes(BaseModel):
     dishes: list[Dish]
 class Line(Dish):
@@ -333,7 +334,13 @@ async def restaurants(request: Request):
 async def restaurant_menu(restaurant_id: str, request: Request):
     try:
         u = req_uid(request)
-        return core.get_restaurant_menu(u, restaurant_id, include_unsafe=request.query_params.get("include_unsafe") == "true")
+        q = request.query_params
+        return core.get_restaurant_menu(
+            u, restaurant_id,
+            include_unsafe=q.get("include_unsafe") == "true",
+            lat=float(q["lat"]) if q.get("lat") else None,
+            lng=float(q["lng"]) if q.get("lng") else None,
+        )
     except _HANDLED as e:
         return _handle_err(e)
 

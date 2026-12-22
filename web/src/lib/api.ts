@@ -24,6 +24,8 @@ export interface DishItem {
   spice_level: number;
   allergens: string[];
   rating: number;
+  prep_minutes?: number;
+  travel_minutes?: number;
   eta_minutes: number;
   veg_type?: string;
   jain_friendly?: boolean;
@@ -50,6 +52,8 @@ export interface RestaurantSummary {
   open_hours: string;
   is_open_now: boolean;
   price_band: number;
+  prep_minutes?: number;
+  travel_minutes?: number;
   eta_minutes: number;
   distance_km?: number | null;
 }

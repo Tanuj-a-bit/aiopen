@@ -60,3 +60,34 @@ def test_browser_cannot_choose_arbitrary_llm_address():
     import agent
     with pytest.raises(ValueError): agent.resolve_llm_config({"api_key": "k", "base_url": "http://169.254.169.254/"})
     assert agent.resolve_llm_config({"api_key": "k", "base_url": "https://api.groq.com/openai/v1/"})[0] == "k"
+
+def test_eta_uses_avg_prep_for_restaurant_and_exact_prep_for_dish():
+    u = user()
+    p, _ = core.load(u)
+    r = next(r for r in core.R.values() if r["city"] == "Pune" and r["is_open"])
+    summary = core.restaurant_summary(p, r)
+    assert summary["prep_minutes"] == core.AVG_PREP[r["id"]]
+    assert summary["eta_minutes"] == summary["prep_minutes"] + summary["travel_minutes"]
+
+    d = next(d for d in core.D.values() if d["restaurant_id"] == r["id"])
+    dish_info = core.dish(p, d)
+    assert dish_info["prep_minutes"] == d["prep_minutes"]
+    assert dish_info["eta_minutes"] == d["prep_minutes"] + dish_info["travel_minutes"]
+
+def test_extra_input_and_state_errors():
+    u = user()
+    d = pick(lambda x: x["price"] < 300)
+    with pytest.raises(ValueError, match="integer"):
+        core.add(u, d["id"], quantity=True)
+    with pytest.raises(ValueError, match="positive"):
+        core.add(u, d["id"], quantity=1, max_total=0)
+    with pytest.raises(ValueError, match="required"):
+        core.place(u, "   ")
+    with pytest.raises(ValueError, match="Latitude"):
+        core._validate_coords(120, 77)
+    core.add(u, d["id"], quantity=1)
+    cid = core.preview(u)["confirmation_id"]
+    oid = core.place(u, cid)["order_id"]
+    assert core.cancel(u, oid)["status"] == "CANCELLED"
+    with pytest.raises(ValueError, match="already cancelled"):
+        core.cancel(u, oid)
