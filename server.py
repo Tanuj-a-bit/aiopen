@@ -137,7 +137,7 @@ async def health():
         "status": "ok",
         "restaurants": len(core.R),
         "dishes": len(core.D),
-        "database": "postgres" if core.db.is_pg else "sqlite",
+        "database": core.db.backend,
         "framework": "fastapi",
         "agent": "langgraph",
     }

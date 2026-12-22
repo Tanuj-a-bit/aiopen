@@ -116,7 +116,7 @@ def test_web_ui_and_chat_endpoint(client):
     health = client.get("/api/health").json()
     assert health["framework"] == "fastapi"
     assert health["agent"] == "langgraph"
-    assert health["database"] in ("postgres", "sqlite")
+    assert health["database"] in ("postgres", "supabase", "sqlite")
 
     res = client.get("/")
     assert res.status_code == 200

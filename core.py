@@ -7,6 +7,10 @@ try:
     import psycopg2
 except ImportError:
     psycopg2 = None
+try:
+    import httpx
+except ImportError:
+    httpx = None
 
 DATA = Path(__file__).parent / "data"
 R = {r["id"]: r for r in json.loads((DATA / "restaurants.json").read_text())}
@@ -18,17 +22,37 @@ DIETS = {"veg": {"veg"}, "jain": {"veg"}, "eggetarian": {"veg", "egg"}, "nonveg"
 
 IntegrityError = (sqlite3.IntegrityError,) + ((psycopg2.IntegrityError,) if psycopg2 else ())
 
+class _Rows:
+    def __init__(self, rows):
+        self._rows = rows
+    def fetchone(self):
+        return self._rows[0] if self._rows else None
+    def fetchall(self):
+        return list(self._rows)
+
 class _DB:
-    """Thin DB adapter supporting Postgres (via DATABASE_URL) with SQLite fallback."""
+    """Thin DB adapter supporting Postgres (DATABASE_URL), Supabase REST (SUPABASE_URL + SUPABASE_SECRET_KEY), or SQLite."""
     def __init__(self):
         self.url = os.getenv("DATABASE_URL", "")
-        self.is_pg = bool(self.url and self.url.startswith(("postgres://", "postgresql://")) and psycopg2)
+        self.sb_url = os.getenv("SUPABASE_URL", "").rstrip("/")
+        self.sb_key = os.getenv("SUPABASE_SECRET_KEY", "")
+        db_path = os.getenv("DB_PATH", "")
+        self.is_pg = bool(db_path != ":memory:" and self.url.startswith(("postgres://", "postgresql://")) and psycopg2)
+        self.is_supabase = bool(not self.is_pg and db_path != ":memory:" and self.sb_url and self.sb_key and httpx)
+        self.backend = "postgres" if self.is_pg else "supabase" if self.is_supabase else "sqlite"
         if self.is_pg:
             dsn = self.url.replace("postgres://", "postgresql://", 1)
             self.conn = psycopg2.connect(dsn)
             self._init_pg()
+        elif self.is_supabase:
+            self.conn = None
+            self.http = httpx.Client(
+                base_url=f"{self.sb_url}/rest/v1",
+                headers={"apikey": self.sb_key, "Authorization": f"Bearer {self.sb_key}", "Content-Type": "application/json"},
+                timeout=15.0,
+            )
         else:
-            self.conn = sqlite3.connect(os.getenv("DB_PATH", "twiggy.db"), check_same_thread=False)
+            self.conn = sqlite3.connect(db_path or "twiggy.db", check_same_thread=False)
             self._init_sqlite()
 
     def _init_sqlite(self):
@@ -49,19 +73,93 @@ class _DB:
                 CREATE TABLE IF NOT EXISTS orders(id TEXT PRIMARY KEY, user_id INTEGER, body TEXT, placed DOUBLE PRECISION, cancelled INTEGER DEFAULT 0);
                 """)
 
+    def _sb_exec(self, sql, params):
+        s = " ".join(sql.split())
+        if s == "INSERT INTO users(email,password,token,profile,cart) VALUES(?,?,?,?,?)":
+            email, password, token, profile, cart = params
+            r = self.http.post("/users", json={"email": email, "password": password, "token": token, "profile": profile, "cart": cart})
+            if r.status_code == 409:
+                raise sqlite3.IntegrityError(r.text)
+            r.raise_for_status()
+            return _Rows([])
+        if s == "SELECT id,password FROM users WHERE email=?":
+            r = self.http.get("/users", params={"select": "id,password", "email": f"eq.{params[0]}", "limit": 1})
+            r.raise_for_status()
+            return _Rows([(x["id"], x["password"]) for x in r.json()])
+        if s == "UPDATE users SET token=? WHERE id=?":
+            self.http.patch("/users", params={"id": f"eq.{params[1]}"}, json={"token": params[0]}).raise_for_status()
+            return _Rows([])
+        if s == "SELECT id FROM users WHERE token=?":
+            r = self.http.get("/users", params={"select": "id", "token": f"eq.{params[0]}", "limit": 1})
+            r.raise_for_status()
+            return _Rows([(x["id"],) for x in r.json()])
+        if s == "SELECT profile,cart FROM users WHERE id=?":
+            r = self.http.get("/users", params={"select": "profile,cart", "id": f"eq.{params[0]}", "limit": 1})
+            r.raise_for_status()
+            return _Rows([(x["profile"], x["cart"]) for x in r.json()])
+        if s == "UPDATE users SET cart=? WHERE id=?":
+            self.http.patch("/users", params={"id": f"eq.{params[1]}"}, json={"cart": params[0]}).raise_for_status()
+            return _Rows([])
+        if s == "SELECT email FROM users WHERE id=?":
+            r = self.http.get("/users", params={"select": "email", "id": f"eq.{params[0]}", "limit": 1})
+            r.raise_for_status()
+            return _Rows([(x["email"],) for x in r.json()])
+        if s == "UPDATE users SET profile=? WHERE id=?":
+            self.http.patch("/users", params={"id": f"eq.{params[1]}"}, json={"profile": params[0]}).raise_for_status()
+            return _Rows([])
+        if s == "DELETE FROM confirmations WHERE user_id=?":
+            self.http.delete("/confirmations", params={"user_id": f"eq.{params[0]}"}).raise_for_status()
+            return _Rows([])
+        if s == "INSERT INTO confirmations(id,user_id,snapshot,expires) VALUES(?,?,?,?)":
+            cid, uid, snapshot, expires = params
+            self.http.post("/confirmations", json={"id": cid, "user_id": uid, "snapshot": snapshot, "expires": expires}).raise_for_status()
+            return _Rows([])
+        if s == "SELECT id FROM confirmations WHERE user_id=? AND expires>?":
+            r = self.http.get("/confirmations", params={"select": "id", "user_id": f"eq.{params[0]}", "expires": f"gt.{params[1]}", "limit": 1})
+            r.raise_for_status()
+            return _Rows([(x["id"],) for x in r.json()])
+        if s == "SELECT snapshot FROM confirmations WHERE id=? AND user_id=? AND expires>?":
+            r = self.http.get("/confirmations", params={"select": "snapshot", "id": f"eq.{params[0]}", "user_id": f"eq.{params[1]}", "expires": f"gt.{params[2]}", "limit": 1})
+            r.raise_for_status()
+            return _Rows([(x["snapshot"],) for x in r.json()])
+        if s == "DELETE FROM confirmations WHERE id=?":
+            self.http.delete("/confirmations", params={"id": f"eq.{params[0]}"}).raise_for_status()
+            return _Rows([])
+        if s == "INSERT INTO orders(id,user_id,body,placed) VALUES(?,?,?,?)":
+            oid, uid, body, placed = params
+            self.http.post("/orders", json={"id": oid, "user_id": uid, "body": body, "placed": placed, "cancelled": 0}).raise_for_status()
+            return _Rows([])
+        if s == "SELECT placed,cancelled,body FROM orders WHERE id=? AND user_id=?":
+            r = self.http.get("/orders", params={"select": "placed,cancelled,body", "id": f"eq.{params[0]}", "user_id": f"eq.{params[1]}", "limit": 1})
+            r.raise_for_status()
+            return _Rows([(x["placed"], x["cancelled"], x["body"]) for x in r.json()])
+        if s == "UPDATE orders SET cancelled=1 WHERE id=?":
+            self.http.patch("/orders", params={"id": f"eq.{params[0]}"}, json={"cancelled": 1}).raise_for_status()
+            return _Rows([])
+        if s == "SELECT id,placed,cancelled,body FROM orders WHERE user_id=? ORDER BY placed DESC LIMIT 20":
+            r = self.http.get("/orders", params={"select": "id,placed,cancelled,body", "user_id": f"eq.{params[0]}", "order": "placed.desc", "limit": 20})
+            r.raise_for_status()
+            return _Rows([(x["id"], x["placed"], x["cancelled"], x["body"]) for x in r.json()])
+        raise NotImplementedError(f"Unsupported Supabase query: {s}")
+
     def execute(self, sql, params=()):
         if self.is_pg:
             cur = self.conn.cursor()
             cur.execute(sql.replace("?", "%s"), params)
             return cur
+        if self.is_supabase:
+            return self._sb_exec(sql, params)
         return self.conn.execute(sql, params)
 
     def __enter__(self):
-        self.conn.__enter__()
+        if self.conn:
+            self.conn.__enter__()
         return self
 
     def __exit__(self, *args):
-        return self.conn.__exit__(*args)
+        if self.conn:
+            return self.conn.__exit__(*args)
+        return False
 
 db = _DB()
 sha = lambda s: hashlib.sha256(s.encode()).hexdigest()

@@ -10,7 +10,7 @@ AI food-ordering commerce backend, remote Streamable HTTP **MCP server** (`/mcp`
 
 - **Frontend**: React 18 (streaming chat, tool-call traces, live cart, SSE order tracker, voice input/output, Hinglish)
 - **Backend**: Python FastAPI + official MCP Python SDK (`mcp>=1.12,<2`)
-- **Database**: Postgres (`DATABASE_URL` via `psycopg2-binary`, e.g. Neon / Supabase / Render Postgres) with automatic SQLite fallback for local development
+- **Database**: **Supabase** (via `SUPABASE_URL` + `SUPABASE_SECRET_KEY`, schema in `supabase_schema.sql`) or direct Postgres (`DATABASE_URL` via `psycopg2-binary`), with automatic SQLite fallback for local tests
 - **Agent**: LangGraph (`StateGraph`) with code-enforced guardrails & confirmation gates
 - **LLM**: Groq (`openai/gpt-oss-120b`), Gemini (`gemini-3.5-flash-lite`), OpenRouter, or OpenAI
 
