@@ -3,6 +3,11 @@ import hashlib, json, math, os, secrets, sqlite3, time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+try:
+    import psycopg2
+except ImportError:
+    psycopg2 = None
+
 DATA = Path(__file__).parent / "data"
 R = {r["id"]: r for r in json.loads((DATA / "restaurants.json").read_text())}
 D = {d["id"]: d for d in json.loads((DATA / "dishes.json").read_text())}
@@ -11,13 +16,54 @@ ALIASES = {"peanuts": ["peanut"], "nuts": ["peanut", "tree_nut"], "tree nuts": [
            "lactose": ["dairy"], "eggs": ["egg"], "wheat": ["gluten"], "soya": ["soy"], "prawn": ["shellfish"]}
 DIETS = {"veg": {"veg"}, "jain": {"veg"}, "eggetarian": {"veg", "egg"}, "nonveg": {"veg", "egg", "nonveg"}}
 
-db = sqlite3.connect(os.getenv("DB_PATH", "twiggy.db"), check_same_thread=False)
-db.executescript("""
-CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, email TEXT UNIQUE, password TEXT, token TEXT UNIQUE,
-  profile TEXT, cart TEXT);
-CREATE TABLE IF NOT EXISTS confirmations(id TEXT PRIMARY KEY, user INTEGER, snapshot TEXT, expires REAL);
-CREATE TABLE IF NOT EXISTS orders(id TEXT PRIMARY KEY, user INTEGER, body TEXT, placed REAL, cancelled INTEGER DEFAULT 0);
-""")
+IntegrityError = (sqlite3.IntegrityError,) + ((psycopg2.IntegrityError,) if psycopg2 else ())
+
+class _DB:
+    """Thin DB adapter supporting Postgres (via DATABASE_URL) with SQLite fallback."""
+    def __init__(self):
+        self.url = os.getenv("DATABASE_URL", "")
+        self.is_pg = bool(self.url and self.url.startswith(("postgres://", "postgresql://")) and psycopg2)
+        if self.is_pg:
+            dsn = self.url.replace("postgres://", "postgresql://", 1)
+            self.conn = psycopg2.connect(dsn)
+            self._init_pg()
+        else:
+            self.conn = sqlite3.connect(os.getenv("DB_PATH", "twiggy.db"), check_same_thread=False)
+            self._init_sqlite()
+
+    def _init_sqlite(self):
+        self.conn.executescript("""
+        CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, email TEXT UNIQUE, password TEXT, token TEXT UNIQUE,
+          profile TEXT, cart TEXT);
+        CREATE TABLE IF NOT EXISTS confirmations(id TEXT PRIMARY KEY, user_id INTEGER, snapshot TEXT, expires REAL);
+        CREATE TABLE IF NOT EXISTS orders(id TEXT PRIMARY KEY, user_id INTEGER, body TEXT, placed REAL, cancelled INTEGER DEFAULT 0);
+        """)
+
+    def _init_pg(self):
+        with self.conn:
+            with self.conn.cursor() as cur:
+                cur.execute("""
+                CREATE TABLE IF NOT EXISTS users(id SERIAL PRIMARY KEY, email TEXT UNIQUE, password TEXT, token TEXT UNIQUE,
+                  profile TEXT, cart TEXT);
+                CREATE TABLE IF NOT EXISTS confirmations(id TEXT PRIMARY KEY, user_id INTEGER, snapshot TEXT, expires DOUBLE PRECISION);
+                CREATE TABLE IF NOT EXISTS orders(id TEXT PRIMARY KEY, user_id INTEGER, body TEXT, placed DOUBLE PRECISION, cancelled INTEGER DEFAULT 0);
+                """)
+
+    def execute(self, sql, params=()):
+        if self.is_pg:
+            cur = self.conn.cursor()
+            cur.execute(sql.replace("?", "%s"), params)
+            return cur
+        return self.conn.execute(sql, params)
+
+    def __enter__(self):
+        self.conn.__enter__()
+        return self
+
+    def __exit__(self, *args):
+        return self.conn.__exit__(*args)
+
+db = _DB()
 sha = lambda s: hashlib.sha256(s.encode()).hexdigest()
 empty = lambda: {"items": {}, "avoid": [], "max_total": None}
 
@@ -152,8 +198,8 @@ def add(uid, dish_id, quantity=1, replace=False, avoid_allergens=None, max_total
 def confirmation(uid, snapshot):
     cid = secrets.token_urlsafe(12)
     with db:
-        db.execute("DELETE FROM confirmations WHERE user=?", (uid,))
-        db.execute("INSERT INTO confirmations VALUES(?,?,?,?)", (cid, uid, json.dumps(snapshot), time.time() + 300))
+        db.execute("DELETE FROM confirmations WHERE user_id=?", (uid,))
+        db.execute("INSERT INTO confirmations(id,user_id,snapshot,expires) VALUES(?,?,?,?)", (cid, uid, json.dumps(snapshot), time.time() + 300))
     return cid
 
 def preview(uid):
@@ -163,7 +209,7 @@ def preview(uid):
             "needs_second_confirmation": total > 2000}
 
 def place(uid, confirmation_id):
-    row = db.execute("SELECT snapshot FROM confirmations WHERE id=? AND user=? AND expires>?",
+    row = db.execute("SELECT snapshot FROM confirmations WHERE id=? AND user_id=? AND expires>?",
                      (confirmation_id, uid, time.time())).fetchone()
     if not row: raise ValueError("Invalid or expired confirmation id. Call preview_order again")
     snap = json.loads(row[0])
@@ -177,12 +223,12 @@ def place(uid, confirmation_id):
     oid = "O" + secrets.token_hex(6)
     with db:
         db.execute("DELETE FROM confirmations WHERE id=?", (confirmation_id,))
-        db.execute("INSERT INTO orders(id,user,body,placed) VALUES(?,?,?,?)", (oid, uid, json.dumps(view(uid)), time.time()))
+        db.execute("INSERT INTO orders(id,user_id,body,placed) VALUES(?,?,?,?)", (oid, uid, json.dumps(view(uid)), time.time()))
     save(uid, empty())
     return {"status": "PLACED", "order_id": oid, "total": total, "message": "Order placed"}
 
 def track(uid, order_id):
-    row = db.execute("SELECT placed,cancelled,body FROM orders WHERE id=? AND user=?", (order_id, uid)).fetchone()
+    row = db.execute("SELECT placed,cancelled,body FROM orders WHERE id=? AND user_id=?", (order_id, uid)).fetchone()
     if not row: raise ValueError("Order not found")
     age = time.time() - row[0]  # simulator: status derives from elapsed time, survives restarts
     status = "CANCELLED" if row[1] else next(s for t, s in [(90, "DELIVERED"), (60, "OUT_FOR_DELIVERY"),
@@ -261,7 +307,7 @@ def get_restaurant_menu(uid, restaurant_id, include_unsafe=False):
     return {"restaurant": restaurant_summary(p, r), "dishes": sorted(dishes_out, key=lambda x: (-x["rating"], x["price"]))}
 
 def list_orders(uid):
-    rows = db.execute("SELECT id,placed,cancelled,body FROM orders WHERE user=? ORDER BY placed DESC LIMIT 20", (uid,)).fetchall()
+    rows = db.execute("SELECT id,placed,cancelled,body FROM orders WHERE user_id=? ORDER BY placed DESC LIMIT 20", (uid,)).fetchall()
     out = []
     for oid, placed, cancelled, body_str in rows:
         age = time.time() - placed

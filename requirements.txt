@@ -1,4 +1,7 @@
-mcp>=1.12,<2
+fastapi>=0.115
 uvicorn
+mcp>=1.12,<2
+langgraph>=0.2
+psycopg2-binary
 httpx
 openai

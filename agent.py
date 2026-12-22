@@ -1,7 +1,8 @@
-"""Genie: streaming tool-calling ordering agent backed by Twiggy's MCP tools."""
+"""Genie: LangGraph streaming tool-calling ordering agent backed by Twiggy's MCP tools."""
 import json, os, re, time
 from datetime import datetime, timedelta, timezone
-from typing import Any, AsyncIterator
+from typing import Any, AsyncIterator, TypedDict
+from langgraph.graph import END, StateGraph
 from openai import AsyncOpenAI
 import core
 
@@ -146,7 +147,7 @@ YES = re.compile(r"\s*((yes|yeah|yep|yup|sure|ok|okay|confirm|confirmed|haan|ha|
 
 def pending_confirmation(uid: int) -> str | None:
     """The preview that existed BEFORE this turn, so the user has had a chance to see it."""
-    row = core.db.execute("SELECT id FROM confirmations WHERE user=? AND expires>?", (uid, time.time())).fetchone()
+    row = core.db.execute("SELECT id FROM confirmations WHERE user_id=? AND expires>?", (uid, time.time())).fetchone()
     return row and row[0]
 
 def gate_order(pending: str | None, last_user: str) -> str:
@@ -264,6 +265,157 @@ class DirectToolExecutor:
             return core.cancel(self.uid, args["order_id"])
         raise ValueError(f"Unknown tool: {name}")
 
+class AgentState(TypedDict):
+    convo: list[dict[str, Any]]
+    pending_tool_calls: list[dict[str, str]]
+    events: list[dict[str, Any]]
+    pending_cid: str | None
+    last_user: str
+    stated_allergens: list[str]
+    stated_max: int | None
+    steps: int
+    tool_call_count: int
+    prompt_tokens: int
+    completion_tokens: int
+
+
+def build_agent_graph(client: AsyncOpenAI, model: str, exe: Any, uid: int, max_steps: int):
+    """Build a LangGraph StateGraph orchestrating LLM reasoning and guarded MCP tool calls."""
+
+    async def model_node(state: AgentState) -> AgentState:
+        stream = await client.chat.completions.create(
+            model=model,
+            messages=state["convo"],
+            tools=TOOLS,
+            tool_choice="auto",
+            temperature=0.2,
+            stream=True,
+            stream_options={"include_usage": True},
+            **({"reasoning_effort": "minimal"} if "gemini" in model else {}),
+        )
+        assistant_text = ""
+        tool_calls_acc: dict[int, dict[str, Any]] = {}
+        events: list[dict[str, Any]] = []
+        pt = state["prompt_tokens"]
+        ct = state["completion_tokens"]
+
+        async for chunk in stream:
+            if getattr(chunk, "usage", None):
+                pt += getattr(chunk.usage, "prompt_tokens", 0) or 0
+                ct += getattr(chunk.usage, "completion_tokens", 0) or 0
+            if not chunk.choices:
+                continue
+            delta = chunk.choices[0].delta
+            if delta.content:
+                assistant_text += delta.content
+                events.append({"type": "token", "text": delta.content})
+            if delta.tool_calls:
+                for tc in delta.tool_calls:
+                    idx = tc.index if tc.index is not None else 0
+                    entry = tool_calls_acc.setdefault(idx, {"id": "", "name": "", "arguments": "", "extra_content": None})
+                    if tc.id:
+                        entry["id"] = tc.id
+                    extra = getattr(tc, "model_extra", None) or {}
+                    if extra.get("extra_content"):
+                        entry["extra_content"] = extra["extra_content"]
+                    if tc.function:
+                        if tc.function.name:
+                            entry["name"] += tc.function.name
+                        if tc.function.arguments:
+                            entry["arguments"] += tc.function.arguments
+
+        ordered_tcs = [tool_calls_acc[i] for i in sorted(tool_calls_acc)]
+        convo = list(state["convo"])
+        if ordered_tcs:
+            formatted_tcs = []
+            for i, tc in enumerate(ordered_tcs):
+                item = {"id": tc["id"] or f"call_{i}", "type": "function",
+                        "function": {"name": tc["name"], "arguments": tc["arguments"] or "{}"}}
+                if tc.get("extra_content"):
+                    item["extra_content"] = tc["extra_content"]
+                formatted_tcs.append(item)
+            convo.append({"role": "assistant", "content": assistant_text or None, "tool_calls": formatted_tcs})
+        else:
+            convo.append({"role": "assistant", "content": assistant_text})
+
+        return {
+            **state,
+            "convo": convo,
+            "pending_tool_calls": ordered_tcs,
+            "events": events,
+            "steps": state["steps"] + 1,
+            "prompt_tokens": pt,
+            "completion_tokens": ct,
+        }
+
+    async def tools_node(state: AgentState) -> AgentState:
+        convo = list(state["convo"])
+        events: list[dict[str, Any]] = []
+        pending_cid = state["pending_cid"]
+        tool_call_count = state["tool_call_count"]
+
+        for i, tc in enumerate(state["pending_tool_calls"]):
+            tc_id = tc["id"] or f"call_{i}"
+            name = tc["name"]
+            try:
+                args = json.loads(tc["arguments"] or "{}")
+            except json.JSONDecodeError:
+                args = {}
+            tool_call_count += 1
+            events.append({"type": "tool_call", "id": tc_id, "name": name, "args": args})
+
+            try:
+                if name == "place_order":
+                    args = {"confirmation_id": gate_order(pending_cid, state["last_user"])}
+                    pending_cid = None  # one attempt per user reply
+                else:
+                    args = apply_stated_limits(name, args, state["stated_allergens"], state["stated_max"])
+                res = await exe.call(name, args)
+                err = None
+            except Exception as e:
+                res = {"error": str(e)}
+                err = str(e)
+
+            events.append({"type": "tool_result", "id": tc_id, "name": name, "result": res, "error": err})
+            if name in ("add_to_cart", "view_cart", "preview_order") and not err:
+                events.append({"type": "cart", "cart": res})
+            if name == "place_order" and not err and res.get("status") == "PLACED":
+                events.append({"type": "order", "order": res})
+                events.append({"type": "cart", "cart": core.view(uid)})
+
+            if name == "add_to_cart" and not err and res["items"]:
+                # Preview in code: one less model round trip
+                tool_call_count += 1
+                events.append({"type": "tool_call", "id": f"{tc_id}_p", "name": "preview_order", "args": {}})
+                res = await exe.call("preview_order", {})
+                events.append({"type": "tool_result", "id": f"{tc_id}_p", "name": "preview_order", "result": res, "error": None})
+                events.append({"type": "cart", "cart": res})
+
+            convo.append({"role": "tool", "tool_call_id": tc_id, "content": json.dumps(res)})
+
+        return {
+            **state,
+            "convo": convo,
+            "pending_tool_calls": [],
+            "events": events,
+            "pending_cid": pending_cid,
+            "tool_call_count": tool_call_count,
+        }
+
+    def route_after_model(state: AgentState) -> str:
+        if state["pending_tool_calls"] and state["steps"] < max_steps:
+            return "tools"
+        return END
+
+    graph = StateGraph(AgentState)
+    graph.add_node("model", model_node)
+    graph.add_node("tools", tools_node)
+    graph.set_entry_point("model")
+    graph.add_conditional_edges("model", route_after_model, {"tools": "tools", END: END})
+    graph.add_edge("tools", "model")
+    return graph.compile()
+
+
 async def stream_chat(
     uid: int,
     messages: list[dict[str, Any]],
@@ -313,114 +465,36 @@ async def stream_chat(
         return
 
     client = AsyncOpenAI(api_key=api_key, base_url=base_url, max_retries=5)
-    convo: list[dict[str, Any]] = [{"role": "system", "content": build_system_prompt(uid)}, *messages]
     stated_allergens, stated_max = extract_stated_limits(messages)
     t0 = time.time()
-    tool_call_count = 0
-    total_prompt_tokens = 0
-    total_completion_tokens = 0
 
-    for _ in range(max_steps):
-        stream = await client.chat.completions.create(
-            model=model,
-            messages=convo,
-            tools=TOOLS,
-            tool_choice="auto",
-            temperature=0.2,
-            stream=True,
-            stream_options={"include_usage": True},
-            **({"reasoning_effort": "minimal"} if "gemini" in model else {}),
-        )
-        assistant_text = ""
-        tool_calls_acc: dict[int, dict[str, str]] = {}
+    graph = build_agent_graph(client, model, exe, uid, max_steps)
+    initial_state: AgentState = {
+        "convo": [{"role": "system", "content": build_system_prompt(uid)}, *messages],
+        "pending_tool_calls": [],
+        "events": [],
+        "pending_cid": pending,
+        "last_user": last_user,
+        "stated_allergens": stated_allergens,
+        "stated_max": stated_max,
+        "steps": 0,
+        "tool_call_count": 0,
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+    }
 
-        async for chunk in stream:
-            if getattr(chunk, "usage", None):
-                total_prompt_tokens += getattr(chunk.usage, "prompt_tokens", 0) or 0
-                total_completion_tokens += getattr(chunk.usage, "completion_tokens", 0) or 0
-            if not chunk.choices:
-                continue
-            delta = chunk.choices[0].delta
-            if delta.content:
-                assistant_text += delta.content
-                yield {"type": "token", "text": delta.content}
-            if delta.tool_calls:
-                for tc in delta.tool_calls:
-                    idx = tc.index if tc.index is not None else 0
-                    entry = tool_calls_acc.setdefault(idx, {"id": "", "name": "", "arguments": "", "extra_content": None})
-                    if tc.id:
-                        entry["id"] = tc.id
-                    extra = getattr(tc, "model_extra", None) or {}
-                    if extra.get("extra_content"):
-                        entry["extra_content"] = extra["extra_content"]
-                    if tc.function:
-                        if tc.function.name:
-                            entry["name"] += tc.function.name
-                        if tc.function.arguments:
-                            entry["arguments"] += tc.function.arguments
-
-        if not tool_calls_acc:
-            convo.append({"role": "assistant", "content": assistant_text})
-            break
-
-        ordered_tcs = [tool_calls_acc[i] for i in sorted(tool_calls_acc)]
-        formatted_tcs = []
-        for i, tc in enumerate(ordered_tcs):
-            item = {"id": tc["id"] or f"call_{i}", "type": "function",
-                    "function": {"name": tc["name"], "arguments": tc["arguments"] or "{}"}}
-            if tc.get("extra_content"):
-                item["extra_content"] = tc["extra_content"]
-            formatted_tcs.append(item)
-        convo.append({
-            "role": "assistant",
-            "content": assistant_text or None,
-            "tool_calls": formatted_tcs,
-        })
-
-        for i, tc in enumerate(ordered_tcs):
-            tc_id = tc["id"] or f"call_{i}"
-            name = tc["name"]
-            try:
-                args = json.loads(tc["arguments"] or "{}")
-            except json.JSONDecodeError:
-                args = {}
-            tool_call_count += 1
-            yield {"type": "tool_call", "id": tc_id, "name": name, "args": args}
-
-            try:
-                if name == "place_order":
-                    args = {"confirmation_id": gate_order(pending, last_user)}
-                    pending = None  # one attempt per user reply
-                else:
-                    args = apply_stated_limits(name, args, stated_allergens, stated_max)
-                res = await exe.call(name, args)
-                err = None
-            except Exception as e:
-                res = {"error": str(e)}
-                err = str(e)
-
-            yield {"type": "tool_result", "id": tc_id, "name": name, "result": res, "error": err}
-            if name in ("add_to_cart", "view_cart", "preview_order") and not err:
-                yield {"type": "cart", "cart": res}
-            if name == "place_order" and not err and res.get("status") == "PLACED":
-                yield {"type": "order", "order": res}
-                yield {"type": "cart", "cart": core.view(uid)}
-
-            if name == "add_to_cart" and not err and res["items"]:
-                # Preview in code: one less model round trip
-                tool_call_count += 1
-                yield {"type": "tool_call", "id": f"{tc_id}_p", "name": "preview_order", "args": {}}
-                res = await exe.call("preview_order", {})
-                yield {"type": "tool_result", "id": f"{tc_id}_p", "name": "preview_order", "result": res, "error": None}
-                yield {"type": "cart", "cart": res}
-
-            convo.append({"role": "tool", "tool_call_id": tc_id, "content": json.dumps(res)})
+    final_state = initial_state
+    async for update in graph.astream(initial_state, stream_mode="updates"):
+        for node_state in update.values():
+            final_state = node_state
+            for ev in node_state.get("events", []):
+                yield ev
 
     yield {
         "type": "done",
-        "tool_calls": tool_call_count,
+        "tool_calls": final_state["tool_call_count"],
         "latency_ms": round((time.time() - t0) * 1000),
         "model": model,
-        "prompt_tokens": total_prompt_tokens,
-        "completion_tokens": total_completion_tokens,
+        "prompt_tokens": final_state["prompt_tokens"],
+        "completion_tokens": final_state["completion_tokens"],
     }

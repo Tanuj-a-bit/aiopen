@@ -1,6 +1,6 @@
 # Architecture
 
-`server.py` (REST API, SSE streams, auth, and typed Streamable HTTP MCP tools) and `agent.py` (Genie streaming tool-calling agent) both sit on top of `core.py` (all business rules and guardrails), backed by SQLite and the seed JSON in `data/`.
+`server.py` (**FastAPI** REST API, SSE streams, auth, and typed Streamable HTTP **MCP** tools at `/mcp`) and `agent.py` (**LangGraph `StateGraph`** streaming tool-calling agent) both sit on top of `core.py` (all business rules and guardrails), backed by **Postgres** (`DATABASE_URL` via `psycopg2-binary`, with automatic SQLite fallback) and the seed JSON in `data/`. The frontend (`static/index.html`) is a **React 18** web app.
 
 - **Guardrails in code (`core.py`)**: Diet (`veg`, `jain`, `eggetarian`, `nonveg`), allergens (with alias normalization, fail-closed on unknown names), city matching, open-hours / `is_open` checks, and `max_total` limits are enforced on every `search`, `add`, `preview`, and `place` call.
 - **Confirmation IDs**: Bound to `(user, cart snapshot)`, single-use, 5-minute TTL. `place_order` cannot succeed without a valid `confirmation_id` from `preview_order`. Orders above ₹2,000 return `SECOND_CONFIRMATION_REQUIRED` with a fresh second `confirmation_id` so the user must confirm twice.

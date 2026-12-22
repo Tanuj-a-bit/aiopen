@@ -6,6 +6,14 @@ AI food-ordering commerce backend, remote Streamable HTTP **MCP server** (`/mcp`
 - **Health Check**: https://aiopen-gwnx.onrender.com/api/health
 - **MCP Endpoint**: `https://aiopen-gwnx.onrender.com/mcp` (Streamable HTTP, `Authorization: Bearer <token>`)
 
+## Tech Stack
+
+- **Frontend**: React 18 (streaming chat, tool-call traces, live cart, SSE order tracker, voice input/output, Hinglish)
+- **Backend**: Python FastAPI + official MCP Python SDK (`mcp>=1.12,<2`)
+- **Database**: Postgres (`DATABASE_URL` via `psycopg2-binary`, e.g. Neon / Supabase / Render Postgres) with automatic SQLite fallback for local development
+- **Agent**: LangGraph (`StateGraph`) with code-enforced guardrails & confirmation gates
+- **LLM**: Groq (`openai/gpt-oss-120b`), Gemini (`gemini-3.5-flash-lite`), OpenRouter, or OpenAI
+
 ## Quickstart
 
 ```bash

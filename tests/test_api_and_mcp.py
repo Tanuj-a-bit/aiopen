@@ -113,9 +113,15 @@ def test_mcp_endpoint_requires_auth_and_lists_tools(client):
     assert all(d["price"] <= 300 and "peanut" not in d["allergens"] for d in payload["dishes"])
 
 def test_web_ui_and_chat_endpoint(client):
+    health = client.get("/api/health").json()
+    assert health["framework"] == "fastapi"
+    assert health["agent"] == "langgraph"
+    assert health["database"] in ("postgres", "sqlite")
+
     res = client.get("/")
     assert res.status_code == 200
     assert "Twiggy Genie" in res.text
+    assert "react@18" in res.text
 
     token = client.post("/api/eval/token", json={"diet": "veg", "allergens": [], "city": "Bengaluru"}).json()["token"]
     chat = client.post("/api/chat", headers={"Authorization": f"Bearer {token}"},
