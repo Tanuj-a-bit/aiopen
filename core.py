@@ -30,8 +30,21 @@ class _Rows:
     def fetchall(self):
         return list(self._rows)
 
+def _load_dotenv():
+    env_file = Path(__file__).parent / ".env"
+    if not env_file.exists():
+        return
+    for line in env_file.read_text().splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+
+_load_dotenv()
+
 class _DB:
-    """Thin DB adapter supporting Postgres (DATABASE_URL), Supabase REST (SUPABASE_URL + SUPABASE_SECRET_KEY), or SQLite."""
+    """Thin DB adapter: Postgres (DATABASE_URL) or Supabase REST (SUPABASE_URL + SUPABASE_SECRET_KEY). SQLite only for :memory: tests."""
     def __init__(self):
         self.url = os.getenv("DATABASE_URL", "")
         self.sb_url = os.getenv("SUPABASE_URL", "").rstrip("/")
@@ -51,9 +64,13 @@ class _DB:
                 headers={"apikey": self.sb_key, "Authorization": f"Bearer {self.sb_key}", "Content-Type": "application/json"},
                 timeout=15.0,
             )
-        else:
-            self.conn = sqlite3.connect(db_path or "twiggy.db", check_same_thread=False)
+        elif db_path == ":memory:":
+            self.conn = sqlite3.connect(":memory:", check_same_thread=False)
             self._init_sqlite()
+        else:
+            raise RuntimeError(
+                "No remote database configured. Set SUPABASE_URL + SUPABASE_SECRET_KEY (or DATABASE_URL) in .env / Render Environment."
+            )
 
     def _init_sqlite(self):
         self.conn.executescript("""
