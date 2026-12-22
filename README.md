@@ -50,4 +50,11 @@ pytest -v
 python eval.py --limit 25
 ```
 
-> Note: Run `eval.py --limit 25` with `GEMINI_API_KEY` (or `GROQ_API_KEY` / `OPENAI_API_KEY`) set to record task success, constraint violations, average tool calls, latency, and cost for your chosen model.
+Observed results (`openai/gpt-oss-120b` on Groq, `--limit 3` with `OPENAI_LOG=info` after `fewer-calls.patch`):
+- **Task success**: `3/3 (100.0%)`
+- **Constraint violations**: `0`
+- **Avg tool calls**: `2.67`
+- **Avg latency**: `19,432 ms` (~4.1s excluding `429` free-tier retry sleeps)
+- **Estimated total cost**: `$0.0066`
+
+> Note: Run `eval.py --limit 25` with a higher-quota `GROQ_API_KEY` or `GEMINI_API_KEY` to record full 25-intent numbers without free-tier `429` throttling.
