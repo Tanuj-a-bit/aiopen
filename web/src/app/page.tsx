@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
-import { Star, Clock, Sparkles, ShieldCheck, MapPin, ArrowRight, Search } from "lucide-react";
+import { Star, Clock, Sparkles, ShieldCheck, MapPin, ArrowRight, Search, LocateFixed, X } from "lucide-react";
 import { apiFetch, RestaurantSummary } from "@/lib/api";
 import { CATEGORIES, HERO_WIKI_TITLE } from "@/lib/photos";
 import { FoodPhoto } from "@/components/FoodPhoto";
@@ -11,7 +11,7 @@ import { useApp } from "@/components/AppProvider";
 const CITIES = ["Bengaluru", "Mumbai", "Delhi", "Hyderabad", "Chennai", "Pune"];
 
 export default function HomePage() {
-  const { city, setCity, setGenieOpen } = useApp();
+  const { city, setCity, coords, locationStatus, requestLocation, dismissLocationPrompt, setGenieOpen } = useApp();
   const [restaurants, setRestaurants] = useState<RestaurantSummary[]>([]);
   const [cuisines, setCuisines] = useState<string[]>(CATEGORIES);
   const [selectedCuisine, setSelectedCuisine] = useState<string>("");
@@ -28,6 +28,10 @@ export default function HomePage() {
       user_city: city,
       open_only: openOnly ? "true" : "false",
     });
+    if (coords) {
+      params.set("lat", String(coords.lat));
+      params.set("lng", String(coords.lng));
+    }
     if (selectedCuisine) params.set("cuisine", selectedCuisine);
     if (searchQuery.trim()) params.set("query", searchQuery.trim());
     apiFetch<{ restaurants: RestaurantSummary[]; cuisines?: string[]; total?: number }>(
@@ -40,7 +44,7 @@ export default function HomePage() {
       })
       .catch(() => setRestaurants([]))
       .finally(() => setLoading(false));
-  }, [city, selectedCuisine, searchQuery, openOnly, cityOnly]);
+  }, [city, coords, selectedCuisine, searchQuery, openOnly, cityOnly]);
 
   const scrollToRestaurants = () => {
     document.getElementById("restaurants")?.scrollIntoView({ behavior: "smooth" });
@@ -48,6 +52,42 @@ export default function HomePage() {
 
   return (
     <div className="mx-auto max-w-6xl px-4 sm:px-6">
+      {/* Location Prompt Banner */}
+      {locationStatus === "idle" && (
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-orange-100 bg-brand-soft px-4 py-3 text-sm">
+          <div className="flex items-center gap-2.5 text-ink">
+            <LocateFixed className="h-4 w-4 shrink-0 text-brand" />
+            <span className="font-medium">
+              Share your location to order restaurants nearest to you and show accurate ETAs.
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={requestLocation}
+              className="rounded-full bg-brand px-4 py-1.5 text-xs font-bold text-white transition hover:bg-brand-dark"
+            >
+              Use my location
+            </button>
+            <button
+              onClick={dismissLocationPrompt}
+              aria-label="Dismiss location prompt"
+              className="rounded-full p-1 text-zinc-500 hover:bg-white/70 hover:text-ink"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {locationStatus === "denied" && (
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-zinc-200 bg-zinc-50 px-4 py-2.5 text-xs text-muted">
+          <span>Location access was blocked. Showing restaurants sorted by {city}.</span>
+          <button onClick={dismissLocationPrompt} className="font-semibold text-ink hover:underline">
+            Dismiss
+          </button>
+        </div>
+      )}
+
       {/* Hero */}
       <section className="grid items-center gap-8 py-10 md:grid-cols-2 md:py-16">
         <div className="space-y-6">
@@ -76,6 +116,18 @@ export default function HomePage() {
                 ))}
               </select>
             </div>
+
+            <button
+              onClick={requestLocation}
+              className="inline-flex items-center justify-center gap-2 rounded-2xl border border-zinc-200 bg-white px-4 py-3.5 text-sm font-semibold text-ink shadow-sm transition hover:border-brand hover:text-brand"
+            >
+              <LocateFixed className="h-4 w-4 text-brand" />
+              {locationStatus === "requesting"
+                ? "Locating…"
+                : coords
+                  ? "Update location"
+                  : "Use my location"}
+            </button>
 
             <button
               onClick={scrollToRestaurants}

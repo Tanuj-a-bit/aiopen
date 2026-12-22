@@ -17,11 +17,44 @@ export interface ChatMessage {
   tools?: ToolTrace[];
 }
 
+export interface Coords {
+  lat: number;
+  lng: number;
+}
+
+export type LocationStatus = "idle" | "requesting" | "granted" | "denied" | "dismissed";
+
+const CITY_CENTERS: { name: string; lat: number; lng: number }[] = [
+  { name: "Bengaluru", lat: 12.968, lng: 77.5871 },
+  { name: "Chennai", lat: 13.0689, lng: 80.2747 },
+  { name: "Delhi", lat: 28.6225, lng: 77.2146 },
+  { name: "Hyderabad", lat: 17.3892, lng: 78.4804 },
+  { name: "Mumbai", lat: 19.059, lng: 72.8782 },
+  { name: "Pune", lat: 18.5116, lng: 73.8745 },
+];
+
+function findNearestCity(lat: number, lng: number): string {
+  let best = CITY_CENTERS[0];
+  let bestDist = Infinity;
+  for (const c of CITY_CENTERS) {
+    const d = (c.lat - lat) ** 2 + (c.lng - lng) ** 2;
+    if (d < bestDist) {
+      bestDist = d;
+      best = c;
+    }
+  }
+  return best.name;
+}
+
 interface AppContextValue {
   user: UserProfile | null;
   loadingUser: boolean;
   city: string;
   setCity: (c: string) => void;
+  coords: Coords | null;
+  locationStatus: LocationStatus;
+  requestLocation: () => void;
+  dismissLocationPrompt: () => void;
   cart: CartState;
   mcpConnected: boolean;
   setMcpConnected: (v: boolean) => void;
@@ -52,7 +85,9 @@ const AppContext = createContext<AppContextValue | null>(null);
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<UserProfile | null>(null);
   const [loadingUser, setLoadingUser] = useState(true);
-  const [city, setCity] = useState("Bengaluru");
+  const [city, setCityState] = useState("Bengaluru");
+  const [coords, setCoords] = useState<Coords | null>(null);
+  const [locationStatus, setLocationStatus] = useState<LocationStatus>("idle");
   const [cart, setCart] = useState<CartState>(EMPTY_CART);
   const [mcpConnected, setMcpConnected] = useState(false);
   const [genieOpen, setGenieOpen] = useState(false);
@@ -64,6 +99,68 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       tools: [],
     },
   ]);
+
+  const setCity = useCallback((c: string) => {
+    setCityState(c);
+    setCoords(null);
+    if (typeof window !== "undefined") {
+      localStorage.setItem("twiggy_city", c);
+      localStorage.removeItem("twiggy_coords");
+    }
+  }, []);
+
+  const requestLocation = useCallback(() => {
+    if (typeof window === "undefined" || !("geolocation" in navigator)) {
+      setLocationStatus("denied");
+      return;
+    }
+    setLocationStatus("requesting");
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const nextCoords = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+        const nearest = findNearestCity(nextCoords.lat, nextCoords.lng);
+        setCoords(nextCoords);
+        setCityState(nearest);
+        setLocationStatus("granted");
+        localStorage.setItem("twiggy_coords", JSON.stringify(nextCoords));
+        localStorage.setItem("twiggy_city", nearest);
+        localStorage.removeItem("twiggy_loc_dismissed");
+      },
+      () => {
+        setLocationStatus("denied");
+      },
+      { enableHighAccuracy: false, timeout: 10000, maximumAge: 300000 }
+    );
+  }, []);
+
+  const dismissLocationPrompt = useCallback(() => {
+    setLocationStatus("dismissed");
+    if (typeof window !== "undefined") {
+      localStorage.setItem("twiggy_loc_dismissed", "1");
+    }
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const savedCity = localStorage.getItem("twiggy_city");
+    if (savedCity) setCityState(savedCity);
+    const savedCoords = localStorage.getItem("twiggy_coords");
+    if (savedCoords) {
+      try {
+        const parsed = JSON.parse(savedCoords);
+        if (typeof parsed?.lat === "number" && typeof parsed?.lng === "number") {
+          setCoords(parsed);
+          setLocationStatus("granted");
+          return;
+        }
+      } catch {
+        // ignore invalid stored coords
+      }
+    }
+    if (localStorage.getItem("twiggy_loc_dismissed") === "1") {
+      setLocationStatus("dismissed");
+    }
+  }, []);
 
   const refreshCart = useCallback(async () => {
     try {
@@ -78,7 +175,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     try {
       const u = await apiFetch<UserProfile>("/api/me");
       setUser(u);
-      if (u.city) setCity(u.city);
+      if (u.city && !localStorage.getItem("twiggy_coords")) setCityState(u.city);
       await refreshCart();
     } catch {
       setUser(null);
@@ -120,6 +217,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         loadingUser,
         city,
         setCity,
+        coords,
+        locationStatus,
+        requestLocation,
+        dismissLocationPrompt,
         cart,
         mcpConnected,
         setMcpConnected,

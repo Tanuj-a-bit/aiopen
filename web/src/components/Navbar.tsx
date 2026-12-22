@@ -7,7 +7,7 @@ import { ShoppingBag, User, LogOut, ClipboardList, ChevronDown, MapPin } from "l
 import { useApp } from "./AppProvider";
 
 export function Navbar() {
-  const { user, city, cart, logout } = useApp();
+  const { user, city, coords, locationStatus, requestLocation, cart, logout } = useApp();
   const [menuOpen, setMenuOpen] = useState(false);
   const router = useRouter();
   const itemCount = cart.items.reduce((sum, it) => sum + (it.quantity || 1), 0);
@@ -33,10 +33,18 @@ export function Navbar() {
             <span className="text-lg font-extrabold tracking-tight text-ink">twiggy</span>
           </Link>
 
-          <span className="hidden items-center gap-1.5 rounded-full bg-zinc-100 px-3 py-1.5 text-xs font-medium text-zinc-700 sm:inline-flex">
+          <button
+            onClick={requestLocation}
+            title="Use my current location to sort nearby restaurants"
+            className="hidden items-center gap-1.5 rounded-full bg-zinc-100 px-3 py-1.5 text-xs font-medium text-zinc-700 transition hover:bg-brand-soft hover:text-brand sm:inline-flex"
+          >
             <MapPin className="h-3.5 w-3.5 text-brand" />
-            {city}
-          </span>
+            {locationStatus === "requesting"
+              ? "Locating…"
+              : coords
+                ? `${city} (GPS)`
+                : city}
+          </button>
         </div>
 
         <nav className="flex items-center gap-2 sm:gap-3">
