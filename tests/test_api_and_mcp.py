@@ -163,3 +163,33 @@ def test_per_user_cart_and_order_isolation(client):
     assert client.get(f"/api/orders/{oid}", headers=h2).status_code == 400
     assert client.post(f"/api/orders/{oid}/cancel", headers=h2).status_code == 400
     assert client.get("/api/orders", headers=h2).json()["orders"] == []
+
+def test_m2_search_filters_and_order_simulator_lifecycle(client, monkeypatch):
+    tok = client.post("/api/eval/token", json={"diet": "nonveg", "allergens": [], "city": "Bengaluru"}).json()["token"]
+    h = {"Authorization": f"Bearer {tok}"}
+
+    # Search with cuisine, veg_only, max_price, min_rating, max_eta
+    res = client.get("/api/dishes?cuisine=South%20Indian&veg_only=true&max_price=350&min_rating=4.0&max_eta=45", headers=h)
+    assert res.status_code == 200
+    dishes = res.json()["dishes"]
+    assert len(dishes) > 0
+    for d in dishes:
+        assert d["cuisine"] == "South Indian"
+        assert d["price"] <= 350
+        assert d["rating"] >= 4.0
+        assert d["eta_minutes"] <= 45
+        assert core.D[d["dish_id"]]["veg_type"] == "veg"
+
+    # Place an order and step through the simulator lifecycle
+    t0 = 1_700_000_000.0
+    monkeypatch.setattr(core.time, "time", lambda: t0)
+    client.post("/api/cart/items", headers=h, json={"dish_id": dishes[0]["dish_id"], "quantity": 1})
+    cid = client.post("/api/orders/preview", headers=h).json()["confirmation_id"]
+    oid = client.post("/api/orders", headers=h, json={"confirmation_id": cid}).json()["order_id"]
+
+    for offset, expected in [(0, "PLACED"), (15, "ACCEPTED"), (30, "PREPARING"), (60, "OUT_FOR_DELIVERY"), (90, "DELIVERED")]:
+        monkeypatch.setattr(core.time, "time", lambda o=offset: t0 + o)
+        assert client.get(f"/api/orders/{oid}", headers=h).json()["status"] == expected
+
+    # Cannot cancel once PREPARING/DELIVERED
+    assert client.post(f"/api/orders/{oid}/cancel", headers=h).status_code == 400
