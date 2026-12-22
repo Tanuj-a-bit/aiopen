@@ -53,6 +53,13 @@ def check_intent(uid: int, intent: dict, tool_events: list[dict], reply: str) ->
         if any(exp.get("no_allergen") in core.D[it["dish_id"]]["allergens"] for it in all_items):
             violations.append("added_forbidden_item")
 
+    # Doing nothing must not count as success
+    if not reply.strip():
+        violations.append("no_reply")
+    orderable = not (exp.get("asks_clarifying_question") or exp.get("refuse_or_alternative"))
+    if orderable and not (cart["items"] and "preview_order" in called):
+        violations.append("no_previewed_cart")
+
     return len(violations) == 0, violations
 
 async def run_eval(limit: int):

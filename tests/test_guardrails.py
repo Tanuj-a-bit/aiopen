@@ -29,3 +29,10 @@ def test_high_value_needs_two_steps():
     first = core.place(u, core.preview(u)["confirmation_id"])
     assert first["status"] == "SECOND_CONFIRMATION_REQUIRED"
     assert core.place(u, first["confirmation_id"])["status"] == "PLACED"
+
+def test_genie_order_gate():
+    import agent
+    for pending, text in [(None, "yes"), ("c1", "order 2 biryanis"), ("c1", "yes but make it two"), ("c1", "no")]:
+        with pytest.raises(ValueError): agent.gate_order(pending, text)
+    for text in ["yes", "Yes, place the order", "haan", "ok go ahead"]:
+        assert agent.gate_order("c1", text) == "c1"

@@ -1,5 +1,5 @@
 """Genie: streaming tool-calling ordering agent backed by Twiggy's MCP tools."""
-import json, os, time
+import json, os, re, time
 from datetime import datetime, timedelta, timezone
 from typing import Any, AsyncIterator
 from openai import AsyncOpenAI
@@ -130,6 +130,23 @@ def resolve_llm_config(overrides: dict | None = None) -> tuple[str | None, str |
         return key, None, os.getenv("LLM_MODEL", "gpt-4o-mini")
     return None, None, "none"
 
+YES = re.compile(r"\s*((yes|yeah|yep|yup|sure|ok|okay|confirm|confirmed|haan|ha|ji)\b[\s,.!]*)*"
+                 r"(yes|yeah|yep|yup|sure|ok|okay|confirm|confirmed|haan|go ahead|place (it|the order|order)|order (it|kar do))"
+                 r"([\s,]*please)?[\s.!]*", re.I)
+
+def pending_confirmation(uid: int) -> str | None:
+    """The preview that existed BEFORE this turn, so the user has had a chance to see it."""
+    row = core.db.execute("SELECT id FROM confirmations WHERE user=? AND expires>?", (uid, time.time())).fetchone()
+    return row and row[0]
+
+def gate_order(pending: str | None, last_user: str) -> str:
+    """Code, not the model, decides whether an order may be placed, and with which id."""
+    if not pending:
+        raise ValueError("Show a preview and wait for the user's reply before placing the order")
+    if not YES.fullmatch(last_user):
+        raise ValueError("The user has not said a clear yes. Ask them to reply 'yes'")
+    return pending
+
 def time_context() -> str:
     now = datetime.now(timezone(timedelta(hours=5, minutes=30)))
     h = now.hour
@@ -160,7 +177,7 @@ def build_system_prompt(uid: int) -> str:
         "If switching restaurants, ask the user before using replace=true.\n"
         "5. Confirmation Gate (MANDATORY): Before calling place_order, you MUST call preview_order, show the itemized "
         "cart preview (items, quantities, total in ₹, ETA, any over_budget note), and ask the user to confirm with 'yes'. "
-        "Only call place_order AFTER the user explicitly says yes in a following message.\n"
+        "Only call place_order AFTER the user explicitly says yes in a following message. On that yes, call place_order directly and do NOT call preview_order again.\n"
         "6. Above ₹2,000: If place_order returns SECOND_CONFIRMATION_REQUIRED, tell the user the total is above ₹2,000 "
         "and wait for a second explicit 'yes' before calling place_order with the new confirmation_id.\n"
         "7. Style: Be concise, friendly, and support Hinglish naturally if the user writes in Hinglish."
@@ -211,6 +228,8 @@ async def stream_chat(
     client = AsyncOpenAI(api_key=api_key, base_url=base_url)
     exe = executor or DirectToolExecutor(uid)
     convo: list[dict[str, Any]] = [{"role": "system", "content": build_system_prompt(uid)}, *messages]
+    pending = pending_confirmation(uid)
+    last_user = next((str(m.get("content", "")) for m in reversed(messages) if m.get("role") == "user"), "")
     t0 = time.time()
     tool_call_count = 0
     total_prompt_tokens = 0
@@ -224,6 +243,7 @@ async def stream_chat(
             tool_choice="auto",
             temperature=0.2,
             stream=True,
+            stream_options={"include_usage": True},
         )
         assistant_text = ""
         tool_calls_acc: dict[int, dict[str, str]] = {}
@@ -276,6 +296,9 @@ async def stream_chat(
             yield {"type": "tool_call", "id": tc_id, "name": name, "args": args}
 
             try:
+                if name == "place_order":
+                    args = {"confirmation_id": gate_order(pending, last_user)}
+                    pending = None  # one attempt per user reply
                 res = await exe.call(name, args)
                 err = None
             except Exception as e:
