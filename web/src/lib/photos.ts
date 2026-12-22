@@ -92,12 +92,7 @@ function hashSeed(s: string): number {
 }
 
 export function matchPhotoEntry(...texts: (string | undefined)[]): PhotoEntry {
-  // Check if any text matches a cuisine pool first when a seed/restaurant name is present
-  for (const t of texts) {
-    if (!t) continue;
-    const hit = PHOTO_CATALOG.find((p) => new RegExp(`\\b${p.key}`, "i").test(t));
-    if (hit) return hit;
-  }
+  // Exact cuisine match uses CUISINE_POOLS with a deterministic hash across all texts (e.g. restaurant name)
   for (const t of texts) {
     if (!t) continue;
     const poolKey = Object.keys(CUISINE_POOLS).find((c) => c.toLowerCase() === t.trim().toLowerCase());
@@ -107,6 +102,11 @@ export function matchPhotoEntry(...texts: (string | undefined)[]): PhotoEntry {
       const title = pool[hashSeed(seed) % pool.length];
       return { key: poolKey.toLowerCase(), wikiTitle: title, label: poolKey, credit: "Wikimedia Commons (CC)" };
     }
+  }
+  for (const t of texts) {
+    if (!t) continue;
+    const hit = PHOTO_CATALOG.find((p) => new RegExp(`\\b${p.key}`, "i").test(t));
+    if (hit) return hit;
   }
   return { key: "thali", wikiTitle: "Thali", label: "Indian meal", credit: "Wikimedia Commons (CC)" };
 }
