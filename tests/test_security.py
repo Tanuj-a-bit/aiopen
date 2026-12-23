@@ -92,6 +92,12 @@ def test_google_user_by_sub_and_no_auto_link():
     with pytest.raises(ValueError, match="Continue with Google"):
         core.login("fresh@example.com", "any-password")
 
+    # After setting a password while authenticated, user can log in with email+password to the SAME account
+    core.update_profile(uid1, {"city": "Mumbai", "address": "Bandra", "password": "mysecret99"})
+    assert core.get_profile(uid1)["has_password"] is True
+    tok = core.login("fresh@example.com", "mysecret99")
+    assert core.auth(tok) == uid1
+
 
 def test_oauth_state_single_use_and_expiry(client):
     core.create_oauth_state("st-1", "n-1", "v-1", ttl_seconds=60)

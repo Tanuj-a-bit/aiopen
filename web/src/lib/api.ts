@@ -7,6 +7,7 @@ export interface UserProfile {
   email?: string | null;
   onboarding_complete?: boolean;
   auth_provider?: "google" | "password";
+  has_password?: boolean;
   preferences?: {
     order_count: number;
     favorite_restaurants: string[];

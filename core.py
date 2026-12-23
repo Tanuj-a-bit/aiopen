@@ -183,9 +183,12 @@ class _DB:
             r.raise_for_status()
             return _Rows([(x["id"], x.get("password"), x.get("google_sub")) for x in r.json()])
         if s == "SELECT email,onboarding_complete,google_sub FROM users WHERE id=?":
-            r = self.http.get("/users", params={"select": "email,onboarding_complete,google_sub", "id": f"eq.{params[0]}", "limit": 1})
+            r = self.http.get("/users", params={"select": "email,onboarding_complete,google_sub,password", "id": f"eq.{params[0]}", "limit": 1})
             r.raise_for_status()
-            return _Rows([(x["email"], x.get("onboarding_complete", 1), x.get("google_sub")) for x in r.json()])
+            return _Rows([(x["email"], x.get("onboarding_complete", 1), x.get("google_sub"), bool(x.get("password"))) for x in r.json()])
+        if s == "UPDATE users SET password=? WHERE id=?":
+            self.http.patch("/users", params={"id": f"eq.{params[1]}"}, json={"password": params[0]}).raise_for_status()
+            return _Rows([])
         if s == "UPDATE users SET profile=?,onboarding_complete=1 WHERE id=?":
             self.http.patch("/users", params={"id": f"eq.{params[1]}"}, json={"profile": params[0], "onboarding_complete": 1}).raise_for_status()
             return _Rows([])
@@ -434,13 +437,27 @@ def cancel(uid, order_id):
 
 def get_profile(uid):
     p, _ = load(uid)
-    row = db.execute("SELECT email,onboarding_complete,google_sub FROM users WHERE id=?", (uid,)).fetchone()
+    if db.is_supabase:
+        row = db.execute("SELECT email,onboarding_complete,google_sub FROM users WHERE id=?", (uid,)).fetchone()
+        has_pw = bool(row[3]) if row else False
+    else:
+        row = db.execute("SELECT email,onboarding_complete,google_sub,password FROM users WHERE id=?", (uid,)).fetchone()
+        has_pw = bool(row[3]) if row else False
     return {
         **p,
         "email": row[0] if row else None,
         "onboarding_complete": bool(row[1]) if row else True,
         "auth_provider": "google" if (row and row[2]) else "password",
+        "has_password": has_pw,
     }
+
+def set_password(uid, password):
+    if not password or len(password) < 8:
+        raise ValueError("Password must be at least 8 characters")
+    salt = secrets.token_hex(16)
+    hashed = salt + ":" + hashlib.scrypt(password.encode(), salt=salt.encode(), n=2**14, r=8, p=1).hex()
+    with db:
+        db.execute("UPDATE users SET password=? WHERE id=?", (hashed, uid))
 
 def create_session(uid, ttl_seconds=7 * 86400):
     sid = secrets.token_urlsafe(32)
@@ -543,6 +560,8 @@ def update_profile(uid, updates):
         p["budget"] = b
     if "address" in updates:
         p["address"] = updates["address"]
+    if updates.get("password"):
+        set_password(uid, updates["password"])
     with db:
         db.execute("UPDATE users SET profile=?,onboarding_complete=1 WHERE id=?", (json.dumps(p), uid))
     return get_profile(uid)

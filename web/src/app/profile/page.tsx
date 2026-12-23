@@ -16,6 +16,7 @@ export default function ProfilePage() {
     allergens: "",
     budget: 500,
     address: "",
+    password: "",
   });
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState("");
@@ -29,6 +30,7 @@ export default function ProfilePage() {
         allergens: (user.allergens || []).join(", "),
         budget: user.budget,
         address: user.address || "",
+        password: "",
       });
     }
   }, [user]);
@@ -39,9 +41,19 @@ export default function ProfilePage() {
     setSaved(false);
     try {
       const allergens = form.allergens.split(",").map((s) => s.trim()).filter(Boolean);
+      const payload: Record<string, any> = {
+        city: form.city,
+        diet: form.diet,
+        allergens,
+        budget: Number(form.budget) || 500,
+        address: form.address,
+      };
+      if (form.password.trim()) {
+        payload.password = form.password;
+      }
       await apiFetch("/api/me", {
         method: "PATCH",
-        body: JSON.stringify({ ...form, allergens, budget: Number(form.budget) || 500 }),
+        body: JSON.stringify(payload),
       });
       await refreshUser();
       setSaved(true);
@@ -166,6 +178,24 @@ export default function ProfilePage() {
             className="w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2.5 text-sm outline-none focus:border-brand"
           />
         </div>
+        {!user.has_password ? (
+          <div>
+            <label className="mb-1 block text-xs font-bold text-zinc-700">
+              Set password (optional, 8+ chars — lets you also sign in with email &amp; password)
+            </label>
+            <input
+              type="password"
+              value={form.password}
+              onChange={(e) => setForm({ ...form, password: e.target.value })}
+              placeholder="Minimum 8 characters"
+              className="w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2.5 text-sm outline-none focus:border-brand"
+            />
+          </div>
+        ) : (
+          <p className="rounded-xl bg-zinc-50 px-3 py-2 text-xs text-muted">
+            Password is set — you can sign in with either Google or your email &amp; password.
+          </p>
+        )}
 
         <button
           type="submit"
