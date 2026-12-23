@@ -307,12 +307,15 @@ def make_user(p, email=None, password=None):
 
 def _send_otp_email(to_email: str, otp: str) -> bool:
     if resend_key := os.getenv("RESEND_API_KEY"):
+        resend_from = os.getenv("RESEND_FROM") or os.getenv("SMTP_FROM", "")
+        if not resend_from or "@gmail.com" in resend_from.lower():
+            resend_from = "Twiggy Genie <onboarding@resend.dev>"
         try:
             r = httpx.post(
                 "https://api.resend.com/emails",
                 headers={"Authorization": f"Bearer {resend_key}", "Content-Type": "application/json"},
                 json={
-                    "from": os.getenv("SMTP_FROM", "Twiggy Genie <onboarding@resend.dev>"),
+                    "from": resend_from,
                     "to": [to_email],
                     "subject": f"Your Twiggy verification code: {otp}",
                     "text": f"Your Twiggy Genie verification code is {otp}. It expires in 10 minutes.",
