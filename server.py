@@ -171,6 +171,32 @@ async def eval_token(request: Request):
     except _HANDLED as e:
         return _handle_err(e)
 
+@app.post("/api/signup/send-otp")
+async def signup_send_otp(request: Request):
+    if not auth_oidc.auth_limiter.check(f"otp:{_client_ip(request)}"):
+        return JSONResponse({"error": "Too many OTP requests. Please wait a minute."}, status_code=429)
+    try:
+        b = await request.json()
+        return core.request_signup_otp(b["email"], b["password"], b["profile"])
+    except _HANDLED as e:
+        return _handle_err(e)
+
+@app.post("/api/signup/verify-otp")
+async def signup_verify_otp(request: Request):
+    if not auth_oidc.auth_limiter.check(f"verify:{_client_ip(request)}"):
+        return JSONResponse({"error": "Too many verification attempts. Please wait a minute."}, status_code=429)
+    try:
+        b = await request.json()
+        token = core.verify_signup_otp(b["email"], b["otp"])
+        u = core.auth(token)
+        sid, csrf, _ = core.create_session(u)
+        _SESSION_MCP_TOKENS[core.sha(sid)] = token
+        resp = JSONResponse({"token": token, "csrf_token": csrf, "user": core.get_profile(u)})
+        _set_session_cookies(resp, request, sid, csrf)
+        return resp
+    except _HANDLED as e:
+        return _handle_err(e)
+
 @app.post("/api/signup")
 async def signup(request: Request):
     if not auth_oidc.auth_limiter.check(f"signup:{_client_ip(request)}"):

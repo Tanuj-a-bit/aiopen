@@ -152,3 +152,34 @@ def test_login_rate_limiting(client):
         statuses.append(r.status_code)
     assert 429 in statuses
     auth_oidc.auth_limiter.reset()
+
+
+def test_signup_checks_existing_email_and_otp_verification(client):
+    auth_oidc.auth_limiter.reset()
+    # Send OTP for new email
+    r = client.post("/api/signup/send-otp", json={
+        "email": "OTPUser@Example.com",
+        "password": "password123",
+        "profile": {"diet": "veg", "city": "Bengaluru", "allergens": [], "budget": 500},
+    })
+    assert r.status_code == 200
+    otp = r.json()["demo_otp"]
+    assert len(otp) == 6
+
+    # Wrong OTP fails
+    bad = client.post("/api/signup/verify-otp", json={"email": "otpuser@example.com", "otp": "000000"})
+    assert bad.status_code == 400
+
+    # Correct OTP creates user and sets HttpOnly session cookie
+    ok = client.post("/api/signup/verify-otp", json={"email": "otpuser@example.com", "otp": otp})
+    assert ok.status_code == 200
+    assert "httponly" in ok.headers.get("set-cookie", "").lower()
+
+    # Re-sending OTP for already-registered email is blocked
+    dup = client.post("/api/signup/send-otp", json={
+        "email": "otpuser@example.com",
+        "password": "password123",
+        "profile": {"diet": "veg", "city": "Bengaluru", "allergens": [], "budget": 500},
+    })
+    assert dup.status_code == 400
+    assert "already exists" in dup.json()["error"]

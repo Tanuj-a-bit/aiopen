@@ -1,6 +1,7 @@
 """Business rules. Every guardrail lives here, so the MCP server, REST and agent share it."""
-import hashlib, json, math, os, secrets, sqlite3, time
+import hashlib, json, math, os, secrets, smtplib, sqlite3, time
 from datetime import datetime, timedelta, timezone
+from email.message import EmailMessage
 from pathlib import Path
 
 try:
@@ -83,6 +84,7 @@ class _DB:
           google_sub TEXT UNIQUE, onboarding_complete INTEGER DEFAULT 1, profile TEXT, cart TEXT);
         CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, user_id INTEGER, csrf_token TEXT, expires REAL);
         CREATE TABLE IF NOT EXISTS oauth_states(state TEXT PRIMARY KEY, nonce TEXT, code_verifier TEXT, expires REAL);
+        CREATE TABLE IF NOT EXISTS email_otps(email TEXT PRIMARY KEY, otp_hash TEXT, payload TEXT, attempts INTEGER DEFAULT 0, expires REAL);
         CREATE TABLE IF NOT EXISTS confirmations(id TEXT PRIMARY KEY, user_id INTEGER, snapshot TEXT, expires REAL);
         CREATE TABLE IF NOT EXISTS orders(id TEXT PRIMARY KEY, user_id INTEGER, body TEXT, placed REAL, cancelled INTEGER DEFAULT 0);
         """)
@@ -95,6 +97,7 @@ class _DB:
                   google_sub TEXT UNIQUE, onboarding_complete INTEGER DEFAULT 1, profile TEXT, cart TEXT);
                 CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, user_id INTEGER, csrf_token TEXT, expires DOUBLE PRECISION);
                 CREATE TABLE IF NOT EXISTS oauth_states(state TEXT PRIMARY KEY, nonce TEXT, code_verifier TEXT, expires DOUBLE PRECISION);
+                CREATE TABLE IF NOT EXISTS email_otps(email TEXT PRIMARY KEY, otp_hash TEXT, payload TEXT, attempts INTEGER DEFAULT 0, expires DOUBLE PRECISION);
                 CREATE TABLE IF NOT EXISTS confirmations(id TEXT PRIMARY KEY, user_id INTEGER, snapshot TEXT, expires DOUBLE PRECISION);
                 CREATE TABLE IF NOT EXISTS orders(id TEXT PRIMARY KEY, user_id INTEGER, body TEXT, placed DOUBLE PRECISION, cancelled INTEGER DEFAULT 0);
                 """)
@@ -214,6 +217,20 @@ class _DB:
         if s == "DELETE FROM oauth_states WHERE state=?":
             self.http.delete("/oauth_states", params={"state": f"eq.{params[0]}"}).raise_for_status()
             return _Rows([])
+        if s == "DELETE FROM email_otps WHERE email=?":
+            self.http.delete("/email_otps", params={"email": f"eq.{params[0]}"}).raise_for_status()
+            return _Rows([])
+        if s == "INSERT INTO email_otps(email,otp_hash,payload,attempts,expires) VALUES(?,?,?,0,?)":
+            em, oh, pl, exp = params
+            self.http.post("/email_otps", json={"email": em, "otp_hash": oh, "payload": pl, "attempts": 0, "expires": exp}).raise_for_status()
+            return _Rows([])
+        if s == "SELECT otp_hash,payload,attempts,expires FROM email_otps WHERE email=?":
+            r = self.http.get("/email_otps", params={"select": "otp_hash,payload,attempts,expires", "email": f"eq.{params[0]}", "limit": 1})
+            r.raise_for_status()
+            return _Rows([(x["otp_hash"], x["payload"], x.get("attempts", 0), x["expires"]) for x in r.json()])
+        if s == "UPDATE email_otps SET attempts=? WHERE email=?":
+            self.http.patch("/email_otps", params={"email": f"eq.{params[1]}"}, json={"attempts": params[0]}).raise_for_status()
+            return _Rows([])
         raise NotImplementedError(f"Unsupported Supabase query: {s}")
 
     def execute(self, sql, params=()):
@@ -249,27 +266,114 @@ def allergens(names):
         out.update(found)
     return out
 
-def make_user(p, email=None, password=None):
+def _normalize_email(email: str | None) -> str | None:
+    if not email:
+        return None
+    return email.strip().lower()
+
+def ensure_email_available(email: str):
+    norm = _normalize_email(email)
+    if not norm or "@" not in norm or "." not in norm.split("@", 1)[-1]:
+        raise ValueError("Please enter a valid email address")
+    existing = db.execute("SELECT id,password,google_sub FROM users WHERE email=?", (norm,)).fetchone()
+    if existing:
+        if existing[2] and not existing[1]:
+            raise ValueError("This email is already registered with Google Sign-In. Please click 'Continue with Google'.")
+        raise ValueError("An account with this email already exists. Please sign in.")
+    return norm
+
+def _build_profile(p):
     if p.get("diet") not in DIETS: raise ValueError("diet must be veg, jain, eggetarian or nonveg")
     cities = {r["city"].lower(): r["city"] for r in R.values()}
     city = cities.get(str(p.get("city", "")).lower())
     if not city: raise ValueError(f"city must be one of {sorted(cities.values())}")
     local = [r for r in R.values() if r["city"] == city]
-    profile = {"diet": p["diet"], "allergens": sorted(allergens(p.get("allergens"))), "city": city,
-               "budget": int(p.get("budget") or 500), "address": p.get("address"),
-               "lat": p.get("lat") or sum(r["lat"] for r in local) / len(local),
-               "lng": p.get("lng") or sum(r["lng"] for r in local) / len(local)}
+    return {"diet": p["diet"], "allergens": sorted(allergens(p.get("allergens"))), "city": city,
+            "budget": int(p.get("budget") or 500), "address": p.get("address"),
+            "lat": p.get("lat") or sum(r["lat"] for r in local) / len(local),
+            "lng": p.get("lng") or sum(r["lng"] for r in local) / len(local)}
+
+def make_user(p, email=None, password=None):
+    norm_email = ensure_email_available(email) if email else None
+    profile = _build_profile(p)
     if password:
         salt = secrets.token_hex(16)
         password = salt + ":" + hashlib.scrypt(password.encode(), salt=salt.encode(), n=2**14, r=8, p=1).hex()
     token = secrets.token_urlsafe(32)
     with db:
         db.execute("INSERT INTO users(email,password,token,profile,cart) VALUES(?,?,?,?,?)",
-                   (email, password, sha(token), json.dumps(profile), json.dumps(empty())))
+                   (norm_email, password, sha(token), json.dumps(profile), json.dumps(empty())))
+    return token
+
+def _send_otp_email(to_email: str, otp: str) -> bool:
+    host = os.getenv("SMTP_HOST", "")
+    user = os.getenv("SMTP_USER", "")
+    pwd = os.getenv("SMTP_PASS", "")
+    if not (host and user and pwd):
+        return False
+    port = int(os.getenv("SMTP_PORT", "587"))
+    msg = EmailMessage()
+    msg["Subject"] = f"Your Twiggy verification code: {otp}"
+    msg["From"] = os.getenv("SMTP_FROM", user)
+    msg["To"] = to_email
+    msg.set_content(f"Your Twiggy Genie verification code is {otp}. It expires in 10 minutes.")
+    with smtplib.SMTP(host, port, timeout=10) as s:
+        s.starttls()
+        s.login(user, pwd)
+        s.send_message(msg)
+    return True
+
+def request_signup_otp(email: str, password: str, profile_input: dict) -> dict:
+    norm_email = ensure_email_available(email)
+    if not password or len(password) < 8:
+        raise ValueError("Password must be at least 8 characters")
+    profile = _build_profile(profile_input)
+    salt = secrets.token_hex(16)
+    pw_hash = salt + ":" + hashlib.scrypt(password.encode(), salt=salt.encode(), n=2**14, r=8, p=1).hex()
+    otp = str(secrets.randbelow(900000) + 100000)
+    payload = json.dumps({"password_hash": pw_hash, "profile": profile})
+    with db:
+        db.execute("DELETE FROM email_otps WHERE email=?", (norm_email,))
+        db.execute("INSERT INTO email_otps(email,otp_hash,payload,attempts,expires) VALUES(?,?,?,0,?)",
+                   (norm_email, sha(otp), payload, time.time() + 600))
+    sent_email = _send_otp_email(norm_email, otp)
+    out = {"sent": True, "email": norm_email, "delivery": "email" if sent_email else "demo"}
+    if not sent_email:
+        out["demo_otp"] = otp
+    return out
+
+def verify_signup_otp(email: str, otp: str) -> str:
+    norm_email = ensure_email_available(email)
+    row = db.execute("SELECT otp_hash,payload,attempts,expires FROM email_otps WHERE email=?", (norm_email,)).fetchone()
+    if not row:
+        raise ValueError("No pending OTP found for this email. Please request a new code.")
+    otp_hash, payload_str, attempts, expires = row
+    if expires <= time.time():
+        with db:
+            db.execute("DELETE FROM email_otps WHERE email=?", (norm_email,))
+        raise ValueError("OTP expired. Please request a new code.")
+    if not secrets.compare_digest(otp_hash, sha(str(otp).strip())):
+        next_attempts = int(attempts) + 1
+        with db:
+            if next_attempts >= 5:
+                db.execute("DELETE FROM email_otps WHERE email=?", (norm_email,))
+            else:
+                db.execute("UPDATE email_otps SET attempts=? WHERE email=?", (next_attempts, norm_email))
+        if next_attempts >= 5:
+            raise ValueError("Too many incorrect OTP attempts. Please request a new code.")
+        raise ValueError("Invalid OTP code. Please try again.")
+    data = json.loads(payload_str)
+    with db:
+        db.execute("DELETE FROM email_otps WHERE email=?", (norm_email,))
+    token = secrets.token_urlsafe(32)
+    with db:
+        db.execute("INSERT INTO users(email,password,token,profile,cart) VALUES(?,?,?,?,?)",
+                   (norm_email, data["password_hash"], sha(token), json.dumps(data["profile"]), json.dumps(empty())))
     return token
 
 def login(email, password):
-    row = db.execute("SELECT id,password,google_sub FROM users WHERE email=?", (email,)).fetchone()
+    norm_email = _normalize_email(email)
+    row = db.execute("SELECT id,password,google_sub FROM users WHERE email=?", (norm_email,)).fetchone()
     if row and not row[1] and row[2]:
         raise ValueError("This account uses Google Sign-In. Please click 'Continue with Google'.")
     if row and row[1]:

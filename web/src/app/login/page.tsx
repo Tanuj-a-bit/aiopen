@@ -17,6 +17,9 @@ export default function LoginPage() {
   const [allergens, setAllergens] = useState("");
   const [budget, setBudget] = useState(500);
   const [address, setAddress] = useState("");
+  const [otpStep, setOtpStep] = useState(false);
+  const [otpCode, setOtpCode] = useState("");
+  const [otpHint, setOtpHint] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -48,8 +51,10 @@ export default function LoginPage() {
     try {
       if (mode === "login") {
         await apiFetch("/api/login", { method: "POST", body: JSON.stringify({ email, password }) });
-      } else {
-        await apiFetch("/api/signup", {
+        await refreshUser();
+        router.push("/");
+      } else if (!otpStep) {
+        const res = await apiFetch<{ sent: boolean; delivery: string; demo_otp?: string }>("/api/signup/send-otp", {
           method: "POST",
           body: JSON.stringify({
             email,
@@ -63,9 +68,20 @@ export default function LoginPage() {
             },
           }),
         });
+        setOtpStep(true);
+        setOtpHint(
+          res.delivery === "email"
+            ? "A 6-digit verification code has been sent to your email."
+            : `Email delivery is in demo mode (no SMTP configured). Use OTP: ${res.demo_otp}`
+        );
+      } else {
+        await apiFetch("/api/signup/verify-otp", {
+          method: "POST",
+          body: JSON.stringify({ email, otp: otpCode }),
+        });
+        await refreshUser();
+        router.push("/");
       }
-      await refreshUser();
-      router.push("/");
     } catch (e: any) {
       setError(e.message);
     } finally {
@@ -148,7 +164,7 @@ export default function LoginPage() {
             />
           </div>
 
-          {mode === "signup" && (
+          {mode === "signup" && !otpStep && (
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="mb-1 block text-xs font-semibold text-zinc-700">City</label>
@@ -177,12 +193,38 @@ export default function LoginPage() {
             </div>
           )}
 
+          {mode === "signup" && otpStep && (
+            <div className="space-y-2 rounded-2xl border border-orange-200 bg-brand-soft p-3.5">
+              {otpHint && <p className="text-xs font-medium text-ink">{otpHint}</p>}
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-zinc-700">6-digit Email OTP</label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  required
+                  maxLength={6}
+                  value={otpCode}
+                  onChange={(e) => setOtpCode(e.target.value)}
+                  placeholder="Enter 6-digit OTP"
+                  className="w-full rounded-xl border border-zinc-200 bg-white px-3.5 py-2.5 text-sm tracking-widest outline-none focus:border-brand"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => { setOtpStep(false); setOtpCode(""); setError(""); }}
+                className="text-xs font-semibold text-brand hover:underline"
+              >
+                ← Edit email or details
+              </button>
+            </div>
+          )}
+
           <button
             type="submit"
             disabled={busy}
             className="w-full rounded-full bg-brand px-5 py-3 text-sm font-bold text-white shadow-float hover:bg-brand-dark disabled:opacity-50"
           >
-            {mode === "login" ? "Sign in" : "Create account"}
+            {mode === "login" ? "Sign in" : otpStep ? "Verify & create account" : "Send verification OTP"}
           </button>
         </form>
 
@@ -198,7 +240,12 @@ export default function LoginPage() {
           {mode === "login" ? "New to Twiggy?" : "Already have an account?"}{" "}
           <button
             type="button"
-            onClick={() => setMode(mode === "login" ? "signup" : "login")}
+            onClick={() => {
+              setMode(mode === "login" ? "signup" : "login");
+              setOtpStep(false);
+              setOtpCode("");
+              setError("");
+            }}
             className="font-bold text-brand hover:underline"
           >
             {mode === "login" ? "Create account" : "Sign in"}
