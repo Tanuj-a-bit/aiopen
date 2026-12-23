@@ -20,6 +20,7 @@ export default function RestaurantMenuPage() {
   const [loading, setLoading] = useState(true);
   const [addingId, setAddingId] = useState<string | null>(null);
   const [visibleDishes, setVisibleDishes] = useState<number>(DISH_PAGE_SIZE);
+  const [sortBy, setSortBy] = useState<"eta_rating" | "rating_eta">("eta_rating");
 
   useEffect(() => {
     if (!id) return;
@@ -27,7 +28,7 @@ export default function RestaurantMenuPage() {
       setLoading(false);
       return;
     }
-    const qs = new URLSearchParams({ include_unsafe: "true" });
+    const qs = new URLSearchParams({ include_unsafe: "true", sort_by: sortBy });
     if (coords) {
       qs.set("lat", String(coords.lat));
       qs.set("lng", String(coords.lng));
@@ -41,7 +42,7 @@ export default function RestaurantMenuPage() {
       })
       .catch((e) => setError(e.message))
       .finally(() => setLoading(false));
-  }, [id, user, coords]);
+  }, [id, user, coords, sortBy]);
 
   const handleAdd = async (dishId: string) => {
     if (!user) return router.push("/login");
@@ -131,9 +132,20 @@ export default function RestaurantMenuPage() {
             </div>
           )}
 
-          <h2 className="mb-4 text-xl font-bold text-ink">
-            Menu ({dishes.filter((d) => d.safe !== false).length} orderable · {dishes.length} total)
-          </h2>
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+            <h2 className="text-xl font-bold text-ink">
+              Menu ({dishes.filter((d) => d.safe !== false).length} orderable · {dishes.length} total)
+            </h2>
+            <select
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value as "eta_rating" | "rating_eta")}
+              aria-label="Sort menu dishes"
+              className="rounded-full border border-zinc-200 bg-white px-3.5 py-2 text-xs font-semibold text-zinc-700 outline-none focus:border-brand"
+            >
+              <option value="eta_rating">Sort: Fastest ETA, then Rating</option>
+              <option value="rating_eta">Sort: Highest Rating, then ETA</option>
+            </select>
+          </div>
           <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
             {dishes.slice(0, visibleDishes).map((d) => {
               const canOrder = d.safe !== false && restaurant.is_open_now;

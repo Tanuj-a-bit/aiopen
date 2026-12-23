@@ -356,6 +356,7 @@ async def restaurant_menu(restaurant_id: str, request: Request):
             include_unsafe=q.get("include_unsafe") == "true",
             lat=float(q["lat"]) if q.get("lat") else None,
             lng=float(q["lng"]) if q.get("lng") else None,
+            sort_by=q.get("sort_by", "eta_rating"),
         )
     except _HANDLED as e:
         return _handle_err(e)
@@ -383,6 +384,7 @@ async def dishes(request: Request):
                 lng=float(q["lng"]) if q.get("lng") else None,
                 offset=int(q.get("offset", 0)),
                 limit=int(q.get("limit", 24)),
+                sort_by=q.get("sort_by", "eta_rating"),
             )
         return {"dishes": core.search(
             u, query=q.get("query"), cuisine=q.get("cuisine"),

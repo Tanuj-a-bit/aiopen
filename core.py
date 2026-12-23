@@ -611,7 +611,7 @@ def list_restaurants(uid=None, city=None, cuisine=None, query=None, open_only=Fa
         )
     return sorted(out, key=lambda x: (-int(x["is_open_now"]), -x["rating"], x["eta_minutes"]))
 
-def get_restaurant_menu(uid, restaurant_id, include_unsafe=False, lat=None, lng=None):
+def get_restaurant_menu(uid, restaurant_id, include_unsafe=False, lat=None, lng=None, sort_by="eta_rating"):
     if restaurant_id not in R: raise ValueError("Unknown restaurant")
     p, c = load(uid)
     origin = None
@@ -627,10 +627,11 @@ def get_restaurant_menu(uid, restaurant_id, include_unsafe=False, lat=None, lng=
         entry = {**dish(p, d, origin=origin), "veg_type": d["veg_type"], "jain_friendly": d["jain_friendly"],
                  "safe": why is None, "unsafe_reason": why}
         dishes_out.append(entry)
-    return {"restaurant": restaurant_summary(p, r, origin=origin), "dishes": sorted(dishes_out, key=lambda x: (-x["rating"], x["price"]))}
+    key_fn = (lambda x: (-x["rating"], x["eta_minutes"], x["price"])) if sort_by == "rating_eta" else (lambda x: (x["eta_minutes"], -x["rating"], x["price"]))
+    return {"restaurant": restaurant_summary(p, r, origin=origin), "dishes": sorted(dishes_out, key=key_fn)}
 
 def list_all_dishes(uid=None, city=None, cuisine=None, query=None, open_only=False, veg_only=False,
-                    max_price=None, user_city=None, lat=None, lng=None, offset=0, limit=24):
+                    max_price=None, user_city=None, lat=None, lng=None, offset=0, limit=24, sort_by="eta_rating"):
     p, c = load(uid) if uid else (None, {"avoid": []})
     origin = None
     ref_city = user_city or (p["city"] if p else None)
@@ -670,13 +671,22 @@ def list_all_dishes(uid=None, city=None, cuisine=None, query=None, open_only=Fal
         })
 
     ref_city_low = (ref_city or "").lower()
-    out.sort(key=lambda x: (
-        -int(x["is_open_now"]),
-        0 if (ref_city_low and x["city"].lower() == ref_city_low) else 1,
-        x["distance_km"] if x["distance_km"] is not None else 99999,
-        -x["rating"],
-        x["price"],
-    ))
+    if sort_by == "rating_eta":
+        out.sort(key=lambda x: (
+            -int(x["is_open_now"]),
+            0 if (ref_city_low and x["city"].lower() == ref_city_low) else 1,
+            -x["rating"],
+            x["eta_minutes"],
+            x["price"],
+        ))
+    else:
+        out.sort(key=lambda x: (
+            -int(x["is_open_now"]),
+            0 if (ref_city_low and x["city"].lower() == ref_city_low) else 1,
+            x["eta_minutes"],
+            -x["rating"],
+            x["price"],
+        ))
     total = len(out)
     return {"dishes": out[offset:offset + limit], "total": total, "catalog_total": len(D)}
 

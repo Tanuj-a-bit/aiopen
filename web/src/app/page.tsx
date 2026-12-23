@@ -23,6 +23,7 @@ export default function HomePage() {
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [openOnly, setOpenOnly] = useState<boolean>(false);
   const [cityOnly, setCityOnly] = useState<boolean>(false);
+  const [dishSort, setDishSort] = useState<"eta_rating" | "rating_eta">("eta_rating");
   const [loading, setLoading] = useState(true);
   const [totalCount, setTotalCount] = useState<number>(120);
   const [visibleCount, setVisibleCount] = useState<number>(PAGE_SIZE);
@@ -59,6 +60,7 @@ export default function HomePage() {
       params.set("all", "true");
       params.set("limit", String(PAGE_SIZE));
       params.set("offset", "0");
+      params.set("sort_by", dishSort);
       apiFetch<{ dishes: any[]; total: number; catalog_total: number }>(
         `/api/dishes?${params.toString()}`
       )
@@ -70,7 +72,7 @@ export default function HomePage() {
         .catch(() => setDishes([]))
         .finally(() => setLoading(false));
     }
-  }, [viewMode, city, coords, selectedCuisine, searchQuery, openOnly, cityOnly]);
+  }, [viewMode, city, coords, selectedCuisine, searchQuery, openOnly, cityOnly, dishSort]);
 
   const loadMoreDishes = async () => {
     const params = new URLSearchParams({
@@ -80,6 +82,7 @@ export default function HomePage() {
       open_only: openOnly ? "true" : "false",
       offset: String(dishes.length),
       limit: String(PAGE_SIZE),
+      sort_by: dishSort,
     });
     if (coords) {
       params.set("lat", String(coords.lat));
@@ -338,6 +341,18 @@ export default function HomePage() {
             >
               {city} only
             </button>
+
+            {viewMode === "dishes" && (
+              <select
+                value={dishSort}
+                onChange={(e) => setDishSort(e.target.value as "eta_rating" | "rating_eta")}
+                aria-label="Sort dishes"
+                className="rounded-full border border-zinc-200 bg-white px-3.5 py-2 text-xs font-semibold text-zinc-700 outline-none focus:border-brand"
+              >
+                <option value="eta_rating">Sort: Fastest ETA, then Rating</option>
+                <option value="rating_eta">Sort: Highest Rating, then ETA</option>
+              </select>
+            )}
           </div>
         </div>
 

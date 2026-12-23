@@ -60,6 +60,14 @@ def test_restaurants_menu_no_description_leak(client):
     all_dishes = client.get("/api/dishes?all=true&limit=24", headers=headers).json()
     assert all_dishes["catalog_total"] == 3000
     assert len(all_dishes["dishes"]) == 24
+    # Verify open-first, city-first, then ETA ascending, rating descending
+    bengaluru_open = [d for d in all_dishes["dishes"] if d["city"] == "Bengaluru" and d["is_open_now"]]
+    if len(bengaluru_open) >= 2:
+        assert all(
+            (bengaluru_open[i]["eta_minutes"], -bengaluru_open[i]["rating"])
+            <= (bengaluru_open[i + 1]["eta_minutes"], -bengaluru_open[i + 1]["rating"])
+            for i in range(len(bengaluru_open) - 1)
+        )
 
     biryani = client.get("/api/restaurants?city=all&cuisine=Biryani&user_city=Bengaluru", headers=headers).json()["restaurants"]
     assert len(biryani) > 0
