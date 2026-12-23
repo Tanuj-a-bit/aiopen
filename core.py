@@ -206,6 +206,9 @@ class _DB:
         if s == "DELETE FROM sessions WHERE id=?":
             self.http.delete("/sessions", params={"id": f"eq.{params[0]}"}).raise_for_status()
             return _Rows([])
+        if s == "DELETE FROM sessions WHERE user_id=?":
+            self.http.delete("/sessions", params={"user_id": f"eq.{params[0]}"}).raise_for_status()
+            return _Rows([])
         if s == "INSERT INTO oauth_states(state,nonce,code_verifier,expires) VALUES(?,?,?,?)":
             st, nonce, verifier, expires = params
             self.http.post("/oauth_states", json={"state": st, "nonce": nonce, "code_verifier": verifier, "expires": expires}).raise_for_status()
@@ -305,7 +308,7 @@ def make_user(p, email=None, password=None):
                    (norm_email, password, sha(token), json.dumps(profile), json.dumps(empty())))
     return token
 
-def _otp_email_html(otp: str) -> str:
+def _otp_email_html(otp: str, title: str = "Verify your email address", subtitle: str = "Use the 6-digit verification code below to finish creating your Twiggy Genie account.") -> str:
     return f"""<!DOCTYPE html>
 <html>
 <body style="margin:0;padding:0;background:#f6f6f8;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#18181b;">
@@ -321,9 +324,9 @@ def _otp_email_html(otp: str) -> str:
           </tr>
           <tr>
             <td style="padding:28px;">
-              <h1 style="margin:0 0 10px;font-size:20px;font-weight:700;color:#18181b;">Verify your email address</h1>
+              <h1 style="margin:0 0 10px;font-size:20px;font-weight:700;color:#18181b;">{title}</h1>
               <p style="margin:0 0 22px;font-size:14px;line-height:1.6;color:#52525b;">
-                Use the 6-digit verification code below to finish creating your Twiggy Genie account.
+                {subtitle}
               </p>
               <div style="background:#FFF3EE;border:1px solid #fed7aa;border-radius:14px;padding:18px;text-align:center;margin-bottom:22px;">
                 <span style="font-size:32px;font-weight:800;letter-spacing:8px;color:#D94E1F;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;">{otp}</span>
@@ -348,10 +351,19 @@ def _otp_email_html(otp: str) -> str:
 </body>
 </html>"""
 
-def _send_otp_email(to_email: str, otp: str) -> bool:
-    subject = f"Your Twiggy verification code: {otp}"
-    text_body = f"Your Twiggy Genie verification code is {otp}. It expires in 10 minutes."
-    html_body = _otp_email_html(otp)
+def _send_otp_email(to_email: str, otp: str, purpose: str = "signup") -> bool:
+    if purpose == "reset":
+        subject = f"Reset your Twiggy password: {otp}"
+        text_body = f"Your Twiggy Genie password reset code is {otp}. It expires in 10 minutes."
+        html_body = _otp_email_html(
+            otp,
+            title="Reset your password",
+            subtitle="Use the 6-digit verification code below to set a new password for your Twiggy Genie account.",
+        )
+    else:
+        subject = f"Your Twiggy verification code: {otp}"
+        text_body = f"Your Twiggy Genie verification code is {otp}. It expires in 10 minutes."
+        html_body = _otp_email_html(otp)
 
     if brevo_key := os.getenv("BREVO_API_KEY"):
         sender_email = os.getenv("BREVO_SENDER_EMAIL") or os.getenv("SMTP_USER", "")
@@ -465,6 +477,58 @@ def verify_signup_otp(email: str, otp: str) -> str:
         db.execute("INSERT INTO users(email,password,token,profile,cart) VALUES(?,?,?,?,?)",
                    (norm_email, data["password_hash"], sha(token), json.dumps(data["profile"]), json.dumps(empty())))
     return token
+
+def request_password_reset_otp(email: str) -> dict:
+    norm_email = _normalize_email(email)
+    if not norm_email or "@" not in norm_email:
+        raise ValueError("Please enter a valid email address")
+    row = db.execute("SELECT id,password,google_sub FROM users WHERE email=?", (norm_email,)).fetchone()
+    if not row:
+        raise ValueError("No account found with this email address")
+    key = f"reset:{norm_email}"
+    otp = str(secrets.randbelow(900000) + 100000)
+    payload = json.dumps({"user_id": row[0]})
+    with db:
+        db.execute("DELETE FROM email_otps WHERE email=?", (key,))
+        db.execute("INSERT INTO email_otps(email,otp_hash,payload,attempts,expires) VALUES(?,?,?,0,?)",
+                   (key, sha(otp), payload, time.time() + 600))
+    sent_email = _send_otp_email(norm_email, otp, purpose="reset")
+    out = {"sent": True, "email": norm_email, "delivery": "email" if sent_email else "demo"}
+    if not sent_email:
+        out["demo_otp"] = otp
+    return out
+
+def verify_password_reset_otp(email: str, otp: str, new_password: str) -> str:
+    norm_email = _normalize_email(email)
+    if not norm_email:
+        raise ValueError("Please enter a valid email address")
+    if not new_password or len(new_password) < 8:
+        raise ValueError("New password must be at least 8 characters")
+    key = f"reset:{norm_email}"
+    row = db.execute("SELECT otp_hash,payload,attempts,expires FROM email_otps WHERE email=?", (key,)).fetchone()
+    if not row:
+        raise ValueError("No pending reset OTP found. Please request a new code.")
+    otp_hash, payload_str, attempts, expires = row
+    if expires <= time.time():
+        with db:
+            db.execute("DELETE FROM email_otps WHERE email=?", (key,))
+        raise ValueError("OTP expired. Please request a new code.")
+    if not secrets.compare_digest(otp_hash, sha(str(otp).strip())):
+        next_attempts = int(attempts) + 1
+        with db:
+            if next_attempts >= 5:
+                db.execute("DELETE FROM email_otps WHERE email=?", (key,))
+            else:
+                db.execute("UPDATE email_otps SET attempts=? WHERE email=?", (next_attempts, key))
+        if next_attempts >= 5:
+            raise ValueError("Too many incorrect OTP attempts. Please request a new code.")
+        raise ValueError("Invalid OTP code. Please try again.")
+    uid = json.loads(payload_str)["user_id"]
+    with db:
+        db.execute("DELETE FROM email_otps WHERE email=?", (key,))
+        db.execute("DELETE FROM sessions WHERE user_id=?", (uid,))
+    set_password(uid, new_password)
+    return rotate_mcp_token(uid)
 
 def login(email, password):
     norm_email = _normalize_email(email)

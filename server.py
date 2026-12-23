@@ -252,6 +252,32 @@ async def logout(request: Request):
     resp.delete_cookie(CSRF_COOKIE, path="/")
     return resp
 
+@app.post("/api/auth/forgot-password/send-otp")
+async def forgot_send_otp(request: Request):
+    if not auth_oidc.auth_limiter.check(f"forgot_otp:{_client_ip(request)}"):
+        return JSONResponse({"error": "Too many OTP requests. Please wait a minute."}, status_code=429)
+    try:
+        b = await request.json()
+        return core.request_password_reset_otp(b["email"])
+    except _HANDLED as e:
+        return _handle_err(e)
+
+@app.post("/api/auth/forgot-password/reset")
+async def forgot_reset_password(request: Request):
+    if not auth_oidc.auth_limiter.check(f"forgot_reset:{_client_ip(request)}"):
+        return JSONResponse({"error": "Too many reset attempts. Please wait a minute."}, status_code=429)
+    try:
+        b = await request.json()
+        token = core.verify_password_reset_otp(b["email"], b["otp"], b["password"])
+        u = core.auth(token)
+        sid, csrf, _ = core.create_session(u)
+        _SESSION_MCP_TOKENS[core.sha(sid)] = token
+        resp = JSONResponse({"token": token, "csrf_token": csrf, "user": core.get_profile(u)})
+        _set_session_cookies(resp, request, sid, csrf)
+        return resp
+    except _HANDLED as e:
+        return _handle_err(e)
+
 @app.post("/api/auth/mcp-token")
 async def new_mcp_token(request: Request):
     try:

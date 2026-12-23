@@ -184,3 +184,43 @@ def test_signup_checks_existing_email_and_otp_verification(client, monkeypatch):
     })
     assert dup.status_code == 400
     assert "already exists" in dup.json()["error"]
+
+
+def test_forgot_password_otp_reset_and_session_invalidation(client, monkeypatch):
+    monkeypatch.setattr(core, "_send_otp_email", lambda *a, **kw: False)
+    auth_oidc.auth_limiter.reset()
+
+    # Unknown email rejected
+    miss = client.post("/api/auth/forgot-password/send-otp", json={"email": "nobody@example.com"})
+    assert miss.status_code == 400
+
+    # Create user and log in to get an existing session
+    core.make_user({"diet": "veg", "city": "Bengaluru"}, email="resetme@example.com", password="oldpassword1")
+    old_login = client.post("/api/login", json={"email": "resetme@example.com", "password": "oldpassword1"})
+    assert old_login.status_code == 200
+    old_cookie = old_login.cookies.get(server.SESSION_COOKIE)
+
+    # Request reset OTP
+    r = client.post("/api/auth/forgot-password/send-otp", json={"email": "resetme@example.com"})
+    assert r.status_code == 200
+    otp = r.json()["demo_otp"]
+    assert len(otp) == 6
+
+    # Wrong OTP fails
+    assert client.post("/api/auth/forgot-password/reset", json={
+        "email": "resetme@example.com", "otp": "000000", "password": "newpassword2",
+    }).status_code == 400
+
+    # Correct OTP resets password and signs in
+    ok = client.post("/api/auth/forgot-password/reset", json={
+        "email": "resetme@example.com", "otp": otp, "password": "newpassword2",
+    })
+    assert ok.status_code == 200
+    assert "httponly" in ok.headers.get("set-cookie", "").lower()
+
+    # Old session was invalidated server-side
+    assert core.get_session(old_cookie) is None
+
+    # Old password no longer works; new password works
+    assert client.post("/api/login", json={"email": "resetme@example.com", "password": "oldpassword1"}).status_code == 400
+    assert client.post("/api/login", json={"email": "resetme@example.com", "password": "newpassword2"}).status_code == 200
