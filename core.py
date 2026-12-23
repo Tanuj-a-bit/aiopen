@@ -306,6 +306,26 @@ def make_user(p, email=None, password=None):
     return token
 
 def _send_otp_email(to_email: str, otp: str) -> bool:
+    if brevo_key := os.getenv("BREVO_API_KEY"):
+        sender_email = os.getenv("BREVO_SENDER_EMAIL") or os.getenv("SMTP_USER", "")
+        if sender_email:
+            try:
+                r = httpx.post(
+                    "https://api.brevo.com/v3/smtp/email",
+                    headers={"api-key": brevo_key, "Content-Type": "application/json"},
+                    json={
+                        "sender": {"name": "Twiggy Genie", "email": sender_email},
+                        "to": [{"email": to_email}],
+                        "subject": f"Your Twiggy verification code: {otp}",
+                        "textContent": f"Your Twiggy Genie verification code is {otp}. It expires in 10 minutes.",
+                    },
+                    timeout=10.0,
+                )
+                if r.status_code in (200, 201, 202):
+                    return True
+            except Exception:
+                pass
+
     if resend_key := os.getenv("RESEND_API_KEY"):
         resend_from = os.getenv("RESEND_FROM") or os.getenv("SMTP_FROM", "")
         if not resend_from or "@gmail.com" in resend_from.lower():
