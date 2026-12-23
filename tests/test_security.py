@@ -154,7 +154,8 @@ def test_login_rate_limiting(client):
     auth_oidc.auth_limiter.reset()
 
 
-def test_signup_checks_existing_email_and_otp_verification(client):
+def test_signup_checks_existing_email_and_otp_verification(client, monkeypatch):
+    monkeypatch.setattr(core, "_send_otp_email", lambda *a: False)
     auth_oidc.auth_limiter.reset()
     # Send OTP for new email
     r = client.post("/api/signup/send-otp", json={

@@ -306,6 +306,24 @@ def make_user(p, email=None, password=None):
     return token
 
 def _send_otp_email(to_email: str, otp: str) -> bool:
+    if resend_key := os.getenv("RESEND_API_KEY"):
+        try:
+            r = httpx.post(
+                "https://api.resend.com/emails",
+                headers={"Authorization": f"Bearer {resend_key}", "Content-Type": "application/json"},
+                json={
+                    "from": os.getenv("SMTP_FROM", "Twiggy Genie <onboarding@resend.dev>"),
+                    "to": [to_email],
+                    "subject": f"Your Twiggy verification code: {otp}",
+                    "text": f"Your Twiggy Genie verification code is {otp}. It expires in 10 minutes.",
+                },
+                timeout=10.0,
+            )
+            if r.status_code in (200, 201):
+                return True
+        except Exception:
+            pass
+
     host = os.getenv("SMTP_HOST", "")
     user = os.getenv("SMTP_USER", "")
     pwd = os.getenv("SMTP_PASS", "")
@@ -317,11 +335,15 @@ def _send_otp_email(to_email: str, otp: str) -> bool:
     msg["From"] = os.getenv("SMTP_FROM", user)
     msg["To"] = to_email
     msg.set_content(f"Your Twiggy Genie verification code is {otp}. It expires in 10 minutes.")
-    with smtplib.SMTP(host, port, timeout=10) as s:
-        s.starttls()
-        s.login(user, pwd)
-        s.send_message(msg)
-    return True
+    try:
+        with smtplib.SMTP(host, port, timeout=10) as s:
+            s.starttls()
+            s.login(user, pwd)
+            s.send_message(msg)
+        return True
+    except Exception:
+        # Render Free Tier blocks outbound SMTP ports (25/465/587); fall back gracefully instead of 500
+        return False
 
 def request_signup_otp(email: str, password: str, profile_input: dict) -> dict:
     norm_email = ensure_email_available(email)
