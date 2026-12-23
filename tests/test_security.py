@@ -88,6 +88,10 @@ def test_google_user_by_sub_and_no_auto_link():
     uid2, _ = core.find_or_create_google_user("sub-fresh-1", "fresh-renamed@example.com")
     assert uid1 == uid2
 
+    # Google-only account has no password and guides user to Continue with Google
+    with pytest.raises(ValueError, match="Continue with Google"):
+        core.login("fresh@example.com", "any-password")
+
 
 def test_oauth_state_single_use_and_expiry(client):
     core.create_oauth_state("st-1", "n-1", "v-1", ttl_seconds=60)

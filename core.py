@@ -266,7 +266,9 @@ def make_user(p, email=None, password=None):
     return token
 
 def login(email, password):
-    row = db.execute("SELECT id,password FROM users WHERE email=?", (email,)).fetchone()
+    row = db.execute("SELECT id,password,google_sub FROM users WHERE email=?", (email,)).fetchone()
+    if row and not row[1] and row[2]:
+        raise ValueError("This account uses Google Sign-In. Please click 'Continue with Google'.")
     if row and row[1]:
         salt, digest = row[1].split(":")
         if secrets.compare_digest(digest, hashlib.scrypt(password.encode(), salt=salt.encode(), n=2**14, r=8, p=1).hex()):
