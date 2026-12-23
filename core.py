@@ -305,7 +305,54 @@ def make_user(p, email=None, password=None):
                    (norm_email, password, sha(token), json.dumps(profile), json.dumps(empty())))
     return token
 
+def _otp_email_html(otp: str) -> str:
+    return f"""<!DOCTYPE html>
+<html>
+<body style="margin:0;padding:0;background:#f6f6f8;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#18181b;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="padding:32px 16px;">
+    <tr>
+      <td align="center">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:480px;background:#ffffff;border-radius:20px;border:1px solid #e4e4e7;overflow:hidden;box-shadow:0 8px 24px rgba(24,24,27,0.06);">
+          <tr>
+            <td style="background:#D94E1F;padding:24px 28px;color:#ffffff;">
+              <div style="font-size:20px;font-weight:800;letter-spacing:-0.3px;">twiggy</div>
+              <div style="font-size:13px;opacity:0.9;margin-top:4px;">Safe AI Food Ordering</div>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:28px;">
+              <h1 style="margin:0 0 10px;font-size:20px;font-weight:700;color:#18181b;">Verify your email address</h1>
+              <p style="margin:0 0 22px;font-size:14px;line-height:1.6;color:#52525b;">
+                Use the 6-digit verification code below to finish creating your Twiggy Genie account.
+              </p>
+              <div style="background:#FFF3EE;border:1px solid #fed7aa;border-radius:14px;padding:18px;text-align:center;margin-bottom:22px;">
+                <span style="font-size:32px;font-weight:800;letter-spacing:8px;color:#D94E1F;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;">{otp}</span>
+              </div>
+              <p style="margin:0 0 8px;font-size:13px;color:#52525b;">
+                This code expires in <strong>10 minutes</strong>.
+              </p>
+              <p style="margin:0;font-size:12px;color:#71717a;">
+                If you didn&apos;t request this code, you can safely ignore this email.
+              </p>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:16px 28px;background:#fafafa;border-top:1px solid #f4f4f5;font-size:11px;color:#71717a;text-align:center;">
+              Twiggy Genie · Allergy &amp; diet guardrails enforced in code
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>"""
+
 def _send_otp_email(to_email: str, otp: str) -> bool:
+    subject = f"Your Twiggy verification code: {otp}"
+    text_body = f"Your Twiggy Genie verification code is {otp}. It expires in 10 minutes."
+    html_body = _otp_email_html(otp)
+
     if brevo_key := os.getenv("BREVO_API_KEY"):
         sender_email = os.getenv("BREVO_SENDER_EMAIL") or os.getenv("SMTP_USER", "")
         if sender_email:
@@ -316,8 +363,9 @@ def _send_otp_email(to_email: str, otp: str) -> bool:
                     json={
                         "sender": {"name": "Twiggy Genie", "email": sender_email},
                         "to": [{"email": to_email}],
-                        "subject": f"Your Twiggy verification code: {otp}",
-                        "textContent": f"Your Twiggy Genie verification code is {otp}. It expires in 10 minutes.",
+                        "subject": subject,
+                        "textContent": text_body,
+                        "htmlContent": html_body,
                     },
                     timeout=10.0,
                 )
@@ -337,8 +385,9 @@ def _send_otp_email(to_email: str, otp: str) -> bool:
                 json={
                     "from": resend_from,
                     "to": [to_email],
-                    "subject": f"Your Twiggy verification code: {otp}",
-                    "text": f"Your Twiggy Genie verification code is {otp}. It expires in 10 minutes.",
+                    "subject": subject,
+                    "text": text_body,
+                    "html": html_body,
                 },
                 timeout=10.0,
             )
@@ -354,10 +403,11 @@ def _send_otp_email(to_email: str, otp: str) -> bool:
         return False
     port = int(os.getenv("SMTP_PORT", "587"))
     msg = EmailMessage()
-    msg["Subject"] = f"Your Twiggy verification code: {otp}"
+    msg["Subject"] = subject
     msg["From"] = os.getenv("SMTP_FROM", user)
     msg["To"] = to_email
-    msg.set_content(f"Your Twiggy Genie verification code is {otp}. It expires in 10 minutes.")
+    msg.set_content(text_body)
+    msg.add_alternative(html_body, subtype="html")
     try:
         with smtplib.SMTP(host, port, timeout=10) as s:
             s.starttls()
