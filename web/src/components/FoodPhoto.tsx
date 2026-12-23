@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import { Utensils } from "lucide-react";
-import { fetchWikiThumb, matchPhotoEntry } from "@/lib/photos";
+import { fetchCommonsThumb, fetchWikiThumb, matchPhotoEntry } from "@/lib/photos";
 
 interface FoodPhotoProps {
   texts: (string | undefined)[];
@@ -13,31 +13,28 @@ interface FoodPhotoProps {
 
 export function FoodPhoto({ texts, alt, className = "", showCredit = false }: FoodPhotoProps) {
   const entry = matchPhotoEntry(...texts);
-  const [src, setSrc] = useState<string | null>(entry.directUrl ?? null);
+  const [src, setSrc] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     let active = true;
     setFailed(false);
-    if (entry.directUrl) {
-      setSrc(entry.directUrl);
-      return () => {
-        active = false;
-      };
-    }
     setSrc(null);
-    fetchWikiThumb(entry.wikiTitle).then((url) => {
+    const loader = entry.commonsFile
+      ? fetchCommonsThumb(entry.commonsFile).then((u) => u || fetchWikiThumb(entry.wikiTitle))
+      : fetchWikiThumb(entry.wikiTitle);
+    loader.then((url) => {
       if (active) setSrc(url);
     });
     return () => {
       active = false;
     };
-  }, [entry.directUrl, entry.wikiTitle]);
+  }, [entry.commonsFile, entry.wikiTitle]);
 
   const handleError = () => {
-    if (entry.directUrl && src === entry.directUrl) {
+    if (entry.commonsFile) {
       fetchWikiThumb(entry.wikiTitle).then((url) => {
-        if (url) setSrc(url);
+        if (url && url !== src) setSrc(url);
         else setFailed(true);
       });
     } else {
@@ -52,6 +49,7 @@ export function FoodPhoto({ texts, alt, className = "", showCredit = false }: Fo
           src={src}
           alt={alt}
           loading="lazy"
+          referrerPolicy="no-referrer"
           onError={handleError}
           className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
         />

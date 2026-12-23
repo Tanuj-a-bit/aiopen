@@ -1,29 +1,21 @@
 export interface PhotoEntry {
   key: string;
   wikiTitle: string;
-  directUrl?: string;
+  commonsFile?: string;
   label: string;
   credit: string;
 }
 
-// Verified direct Wikimedia Commons & Openverse CC URLs for dishes where Wikipedia lead images are generic/missing
-const DIRECT_URLS = {
-  chilliPaneer:
-    "https://thumb.wikimedia.org/wikipedia/commons/thumb/2/2c/Chilly_Paneer_01.jpg/600px-Chilly_Paneer_01.jpg",
-  kadaiPaneer:
-    "https://thumb.wikimedia.org/wikipedia/commons/thumb/f/fc/Kadai_Paneer_Recipe.JPG/600px-Kadai_Paneer_Recipe.JPG",
-  quinoaSalad:
-    "https://thumb.wikimedia.org/wikipedia/commons/thumb/6/64/Healthy_quinoa_salad_with_dried_fruit.jpg/600px-Healthy_quinoa_salad_with_dried_fruit.jpg",
-  sproutsChaat:
-    "https://thumb.wikimedia.org/wikipedia/commons/thumb/1/1b/Bhalla_Papri_Chaat_with_saunth_chutney.jpg/600px-Bhalla_Papri_Chaat_with_saunth_chutney.jpg",
-  vegBiryani:
-    "https://thumb.wikimedia.org/wikipedia/commons/thumb/0/09/Vegetable_Biryani_IMG_001.jpg/600px-Vegetable_Biryani_IMG_001.jpg",
-  muttonBiryani:
-    "https://thumb.wikimedia.org/wikipedia/commons/thumb/2/23/A_home_made_plate_of_mutton_biryani_served_with_chicken_kassa_cooked_in_the_bengali_style.jpg/600px-A_home_made_plate_of_mutton_biryani_served_with_chicken_kassa_cooked_in_the_bengali_style.jpg",
-  eggBiryani:
-    "https://thumb.wikimedia.org/wikipedia/commons/thumb/1/16/Egg_Biryani_in_a_restaurant.jpg/600px-Egg_Biryani_in_a_restaurant.jpg",
-  paneerBiryani:
-    "https://thumb.wikimedia.org/wikipedia/commons/thumb/b/b1/Biryani_in_Hyderabad.jpg/600px-Biryani_in_Hyderabad.jpg",
+const COMMONS_FILES = {
+  chilliPaneer: "File:Chilly_Paneer_01.jpg",
+  kadaiPaneer: "File:Kadai_Paneer_Recipe.JPG",
+  quinoaSalad: "File:Healthy_quinoa_salad_with_dried_fruit.jpg",
+  sproutsChaat: "File:Bhalla_Papri_Chaat_with_saunth_chutney.jpg",
+  vegBiryani: "File:Vegetable_Biryani_IMG_001.jpg",
+  muttonBiryani: "File:A_home_made_plate_of_mutton_biryani_served_with_chicken_kassa_cooked_in_the_bengali_style.jpg",
+  eggBiryani: "File:Egg_Biryani_in_a_restaurant.jpg",
+  paneerBiryani: "File:Biryani_in_Hyderabad.jpg",
+  hakkaNoodles: "File:Chinese_Dishes_-_Dejavu_-_Meghalaya_-_DSC_005.jpg",
 };
 
 export const PHOTO_CATALOG: PhotoEntry[] = [
@@ -40,22 +32,22 @@ export const PHOTO_CATALOG: PhotoEntry[] = [
   { key: "chole bhature", wikiTitle: "Chole bhature", label: "Chole Bhature", credit: "Wikimedia Commons (CC)" },
   { key: "rogan josh", wikiTitle: "Rogan josh", label: "Rogan Josh", credit: "Wikimedia Commons (CC)" },
   { key: "aloo paratha", wikiTitle: "Aloo paratha", label: "Aloo Paratha", credit: "Wikimedia Commons (CC)" },
-  { key: "kadai paneer", wikiTitle: "Paneer", directUrl: DIRECT_URLS.kadaiPaneer, label: "Kadai Paneer", credit: "Wikimedia Commons (CC)" },
+  { key: "kadai paneer", wikiTitle: "Paneer", commonsFile: COMMONS_FILES.kadaiPaneer, label: "Kadai Paneer", credit: "Wikimedia Commons (CC)" },
   { key: "paneer butter masala", wikiTitle: "Paneer makhani", label: "Paneer Butter Masala", credit: "Wikimedia Commons (CC)" },
-  { key: "chilli paneer", wikiTitle: "Paneer tikka", directUrl: DIRECT_URLS.chilliPaneer, label: "Chilli Paneer", credit: "Wikimedia Commons (CC)" },
+  { key: "chilli paneer", wikiTitle: "Paneer tikka", commonsFile: COMMONS_FILES.chilliPaneer, label: "Chilli Paneer", credit: "Wikimedia Commons (CC)" },
   { key: "paneer tikka", wikiTitle: "Paneer tikka", label: "Paneer Tikka Salad", credit: "Wikimedia Commons (CC)" },
   { key: "hyderabadi chicken biryani", wikiTitle: "Hyderabadi biryani", label: "Hyderabadi Biryani", credit: "Wikimedia Commons (CC)" },
-  { key: "mutton biryani", wikiTitle: "Biryani", directUrl: DIRECT_URLS.muttonBiryani, label: "Mutton Biryani", credit: "Wikimedia Commons (CC)" },
-  { key: "egg biryani", wikiTitle: "Biryani", directUrl: DIRECT_URLS.eggBiryani, label: "Egg Biryani", credit: "Wikimedia Commons (CC)" },
-  { key: "paneer biryani", wikiTitle: "Biryani", directUrl: DIRECT_URLS.paneerBiryani, label: "Paneer Biryani", credit: "Wikimedia Commons (CC)" },
-  { key: "veg dum biryani", wikiTitle: "Biryani", directUrl: DIRECT_URLS.vegBiryani, label: "Veg Dum Biryani", credit: "Wikimedia Commons (CC)" },
+  { key: "mutton biryani", wikiTitle: "Biryani", commonsFile: COMMONS_FILES.muttonBiryani, label: "Mutton Biryani", credit: "Wikimedia Commons (CC)" },
+  { key: "egg biryani", wikiTitle: "Biryani", commonsFile: COMMONS_FILES.eggBiryani, label: "Egg Biryani", credit: "Wikimedia Commons (CC)" },
+  { key: "paneer biryani", wikiTitle: "Biryani", commonsFile: COMMONS_FILES.paneerBiryani, label: "Paneer Biryani", credit: "Wikimedia Commons (CC)" },
+  { key: "veg dum biryani", wikiTitle: "Biryani", commonsFile: COMMONS_FILES.vegBiryani, label: "Veg Dum Biryani", credit: "Wikimedia Commons (CC)" },
   { key: "pav bhaji", wikiTitle: "Pav bhaji", label: "Pav Bhaji", credit: "Wikimedia Commons (CC)" },
   { key: "vada pav", wikiTitle: "Vada pav", label: "Vada Pav", credit: "Wikimedia Commons (CC)" },
   { key: "pani puri", wikiTitle: "Panipuri", label: "Pani Puri", credit: "Wikimedia Commons (CC)" },
   { key: "bhel puri", wikiTitle: "Bhelpuri", label: "Bhel Puri", credit: "Wikimedia Commons (CC)" },
   { key: "kathi roll", wikiTitle: "Kati roll", label: "Chicken Kathi Roll", credit: "Wikimedia Commons (CC)" },
-  { key: "fried rice", wikiTitle: "Fried rice", label: "Fried Rice", credit: "Wikimedia Commons (CC)" },
-  { key: "hakka", wikiTitle: "Chow mein", label: "Veg Hakka Noodles", credit: "Wikimedia Commons (CC)" },
+  { key: "fried rice", wikiTitle: "Nasi goreng", label: "Fried Rice", credit: "Wikimedia Commons (CC)" },
+  { key: "hakka", wikiTitle: "Chow mein", commonsFile: COMMONS_FILES.hakkaNoodles, label: "Veg Hakka Noodles", credit: "Wikimedia Commons (CC)" },
   { key: "kung pao", wikiTitle: "Kung Pao chicken", label: "Kung Pao Chicken", credit: "Wikimedia Commons (CC)" },
   { key: "manchurian", wikiTitle: "Manchurian (dish)", label: "Veg Manchurian", credit: "Wikimedia Commons (CC)" },
   { key: "gulab jamun", wikiTitle: "Gulab jamun", label: "Gulab Jamun", credit: "Wikimedia Commons (CC)" },
@@ -68,9 +60,9 @@ export const PHOTO_CATALOG: PhotoEntry[] = [
   { key: "prawn curry", wikiTitle: "Shrimp curry", label: "Prawn Curry", credit: "Wikimedia Commons (CC)" },
   { key: "grilled chicken bowl", wikiTitle: "Buddha bowl", label: "Grilled Chicken Bowl", credit: "Wikimedia Commons (CC)" },
   { key: "millet khichdi", wikiTitle: "Khichdi (dish)", label: "Millet Khichdi", credit: "Wikimedia Commons (CC)" },
-  { key: "quinoa salad", wikiTitle: "Salad", directUrl: DIRECT_URLS.quinoaSalad, label: "Quinoa Salad", credit: "Wikimedia Commons (CC)" },
-  { key: "sprouts chaat", wikiTitle: "Chaat", directUrl: DIRECT_URLS.sproutsChaat, label: "Sprouts Chaat", credit: "Wikimedia Commons (CC)" },
-  { key: "veg thali", wikiTitle: "Thali", label: "Veg Thali", credit: "Wikimedia Commons (CC)" },
+  { key: "quinoa salad", wikiTitle: "Salad", commonsFile: COMMONS_FILES.quinoaSalad, label: "Quinoa Salad", credit: "Wikimedia Commons (CC)" },
+  { key: "sprouts chaat", wikiTitle: "Chaat", commonsFile: COMMONS_FILES.sproutsChaat, label: "Sprouts Chaat", credit: "Wikimedia Commons (CC)" },
+  { key: "veg thali", wikiTitle: "Sadya", label: "Veg Thali", credit: "Wikimedia Commons (CC)" },
   // General dish keywords
   { key: "dosa", wikiTitle: "Dosa", label: "Dosa", credit: "Wikimedia Commons (CC)" },
   { key: "idli", wikiTitle: "Idli", label: "Idli", credit: "Wikimedia Commons (CC)" },
@@ -97,15 +89,15 @@ export const PHOTO_CATALOG: PhotoEntry[] = [
   { key: "ice cream", wikiTitle: "Ice cream", label: "Ice Cream", credit: "Wikimedia Commons (CC)" },
 ];
 
-type PoolItem = { wikiTitle: string; directUrl?: string };
+type PoolItem = { wikiTitle: string; commonsFile?: string };
 
 export const CUISINE_POOLS: Record<string, PoolItem[]> = {
   "Biryani": [
     { wikiTitle: "Hyderabadi biryani" },
-    { wikiTitle: "Biryani", directUrl: DIRECT_URLS.vegBiryani },
-    { wikiTitle: "Biryani", directUrl: DIRECT_URLS.muttonBiryani },
-    { wikiTitle: "Biryani", directUrl: DIRECT_URLS.eggBiryani },
-    { wikiTitle: "Biryani", directUrl: DIRECT_URLS.paneerBiryani },
+    { wikiTitle: "Biryani", commonsFile: COMMONS_FILES.vegBiryani },
+    { wikiTitle: "Biryani", commonsFile: COMMONS_FILES.muttonBiryani },
+    { wikiTitle: "Biryani", commonsFile: COMMONS_FILES.eggBiryani },
+    { wikiTitle: "Biryani", commonsFile: COMMONS_FILES.paneerBiryani },
   ],
   "South Indian": [
     { wikiTitle: "Masala dosa" },
@@ -123,11 +115,11 @@ export const CUISINE_POOLS: Record<string, PoolItem[]> = {
     { wikiTitle: "Aloo paratha" },
   ],
   "Chinese": [
-    { wikiTitle: "Fried rice" },
-    { wikiTitle: "Chow mein" },
+    { wikiTitle: "Nasi goreng" },
+    { wikiTitle: "Chow mein", commonsFile: COMMONS_FILES.hakkaNoodles },
     { wikiTitle: "Manchurian (dish)" },
     { wikiTitle: "Kung Pao chicken" },
-    { wikiTitle: "Paneer tikka", directUrl: DIRECT_URLS.chilliPaneer },
+    { wikiTitle: "Paneer tikka", commonsFile: COMMONS_FILES.chilliPaneer },
   ],
   "Street Food": [
     { wikiTitle: "Pav bhaji" },
@@ -139,10 +131,10 @@ export const CUISINE_POOLS: Record<string, PoolItem[]> = {
   ],
   "Healthy": [
     { wikiTitle: "Buddha bowl" },
-    { wikiTitle: "Salad", directUrl: DIRECT_URLS.quinoaSalad },
+    { wikiTitle: "Salad", commonsFile: COMMONS_FILES.quinoaSalad },
     { wikiTitle: "Khichdi (dish)" },
-    { wikiTitle: "Paneer tikka" },
-    { wikiTitle: "Chaat", directUrl: DIRECT_URLS.sproutsChaat },
+    { wikiTitle: "Sadya" },
+    { wikiTitle: "Chaat", commonsFile: COMMONS_FILES.sproutsChaat },
   ],
   "Seafood": [
     { wikiTitle: "Fish fry" },
@@ -158,9 +150,10 @@ export const CUISINE_POOLS: Record<string, PoolItem[]> = {
   ],
 };
 
-export const HERO_WIKI_TITLE = "Thali";
+export const HERO_WIKI_TITLE = "Sadya";
 
-const cache = new Map<string, Promise<string | null>>();
+const wikiCache = new Map<string, Promise<string | null>>();
+const commonsCache = new Map<string, Promise<string | null>>();
 
 function hashSeed(s: string): number {
   let h = 0;
@@ -169,7 +162,6 @@ function hashSeed(s: string): number {
 }
 
 export function matchPhotoEntry(...texts: (string | undefined)[]): PhotoEntry {
-  // Exact cuisine match uses CUISINE_POOLS with a deterministic hash across all texts (e.g. restaurant name)
   for (const t of texts) {
     if (!t) continue;
     const poolKey = Object.keys(CUISINE_POOLS).find((c) => c.toLowerCase() === t.trim().toLowerCase());
@@ -180,7 +172,7 @@ export function matchPhotoEntry(...texts: (string | undefined)[]): PhotoEntry {
       return {
         key: poolKey.toLowerCase(),
         wikiTitle: pick.wikiTitle,
-        directUrl: pick.directUrl,
+        commonsFile: pick.commonsFile,
         label: poolKey,
         credit: "Wikimedia Commons (CC)",
       };
@@ -191,12 +183,12 @@ export function matchPhotoEntry(...texts: (string | undefined)[]): PhotoEntry {
     const hit = PHOTO_CATALOG.find((p) => new RegExp(`\\b${p.key}`, "i").test(t));
     if (hit) return hit;
   }
-  return { key: "thali", wikiTitle: "Thali", label: "Indian meal", credit: "Wikimedia Commons (CC)" };
+  return { key: "thali", wikiTitle: "Sadya", label: "Indian meal", credit: "Wikimedia Commons (CC)" };
 }
 
 export function fetchWikiThumb(title: string): Promise<string | null> {
-  if (!cache.has(title)) {
-    cache.set(
+  if (!wikiCache.has(title)) {
+    wikiCache.set(
       title,
       fetch(`https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(title)}`)
         .then((r) => (r.ok ? r.json() : ({} as any)))
@@ -204,7 +196,34 @@ export function fetchWikiThumb(title: string): Promise<string | null> {
         .catch(() => null)
     );
   }
-  return cache.get(title)!;
+  return wikiCache.get(title)!;
+}
+
+export function fetchCommonsThumb(fileTitle: string): Promise<string | null> {
+  if (!commonsCache.has(fileTitle)) {
+    const qs = new URLSearchParams({
+      action: "query",
+      format: "json",
+      origin: "*",
+      titles: fileTitle,
+      prop: "imageinfo",
+      iiprop: "url",
+      iiurlwidth: "500",
+    });
+    commonsCache.set(
+      fileTitle,
+      fetch(`https://commons.wikimedia.org/w/api.php?${qs.toString()}`)
+        .then((r) => (r.ok ? r.json() : ({} as any)))
+        .then((j: any) => {
+          const pages = j?.query?.pages || {};
+          const first = Object.values(pages)[0] as any;
+          const u = first?.imageinfo?.[0]?.thumburl || first?.imageinfo?.[0]?.url;
+          return typeof u === "string" ? u : null;
+        })
+        .catch(() => null)
+    );
+  }
+  return commonsCache.get(fileTitle)!;
 }
 
 export const CATEGORIES = [
