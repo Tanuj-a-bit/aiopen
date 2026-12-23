@@ -504,7 +504,7 @@ export default function HomePage() {
                       </span>
                     </div>
                     <p className="mt-1 text-xs font-medium text-muted">
-                      {r.cuisine} · {r.city} · {"₹".repeat(Math.max(1, Math.min(4, r.price_band || 2)))}
+                      {r.cuisine} · {r.city} · {r.price_band === 1 ? "Budget" : r.price_band === 3 ? "Premium" : "Moderate"}
                     </p>
                     <div className="mt-3 flex items-center justify-between border-t border-zinc-100 pt-3 text-xs text-zinc-600">
                       <span className="inline-flex items-center gap-1 font-semibold">
