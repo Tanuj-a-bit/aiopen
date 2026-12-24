@@ -33,8 +33,9 @@ def from_search(uid, dishes, reply=""):
     out = []
     # cards follow the dishes the reply talks about, in the same order
     low = reply.lower()
-    named = sorted((d for d in dishes if d["name"].lower() in low), key=lambda d: low.index(d["name"].lower()))
-    for d in list({d["dish_id"]: d for d in named or dishes}.values())[:3]:
+    base = lambda d: core.base_name(d["name"])
+    named = sorted((d for d in dishes if base(d) in low and d["dish_id"] not in items), key=lambda d: low.index(base(d)))
+    for d in list({base(d): d for d in reversed(named)}.values())[::-1][:3]:
         swap = bool(here) and here != {d["restaurant_id"]}
         label = f"{d['name']} · ₹{d['price']}" + (" (replaces cart)" if swap else "")
         out.append(opt(label, f"{'Clear my cart and add' if swap else 'Add'} {d['name']}")

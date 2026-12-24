@@ -22,6 +22,10 @@ def test_search_buttons():
     uid = core.auth(core.make_user({"diet": "veg", "allergens": [], "city": "Bengaluru", "budget": 500}))
     a = core.search(uid, max_price=100)[0]
     core.add(uid, a["dish_id"])
-    opts = choices.from_search(uid, core.search(uid, limit=50)[-3:])
+    sweets = core.search(uid, query="sweet", limit=50)
+    assert sweets and all(core.base_name(d["name"]) in core.SWEETS for d in sweets)
+    found = [d for d in core.search(uid, limit=50) if d["dish_id"] != a["dish_id"]][-3:]
+    assert choices.from_search(uid, found, "Nothing matches.") == []
+    opts = choices.from_search(uid, found, found[0]["name"])
     assert opts[-1]["send"] == "keep my cart"
     print([o["label"] for o in opts])

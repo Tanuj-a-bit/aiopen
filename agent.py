@@ -533,6 +533,9 @@ def build_agent_graph(client: AsyncOpenAI, model: str, exe: Any, uid: int, max_s
                 else:
                     args = apply_stated_limits(name, args, state["stated_allergens"], state["stated_max"])
                 plan = state["plan"]
+                if name == "search_restaurants" and core.SWEET_WORDS & set(re.findall(r"[a-z]+", state["last_user"].lower())):
+                    args["query"] = "sweet"
+                    args.pop("cuisine", None)
                 if name == "search_restaurants" and plan["exclude"]:
                     args["exclude_names"] = plan["exclude"]
                 if name == "search_restaurants" and (cap := dish_price_limit(state["last_user"])):

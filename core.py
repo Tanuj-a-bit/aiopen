@@ -657,6 +657,9 @@ def _relax_suggestions(query=None, cuisine=None, max_price=None, min_rating=None
         suggestions.append("Try searching across another cuisine or increasing your price/ETA limits")
     return suggestions
 
+SWEETS = {"chocolate brownie", "fruit custard", "gulab jamun", "rasmalai", "peanut chikki"}
+SWEET_WORDS = {"sweet", "sweets", "dessert", "desserts", "meetha", "mithai"}
+
 def search_detailed(uid, query=None, cuisine=None, max_price=None, min_rating=None, max_eta=None,
                     min_spice=None, max_spice=None, veg_only=False, avoid_allergens=None, restaurant_id=None, limit=8, exclude_names=None):
     p, c = load(uid)
@@ -670,7 +673,8 @@ def search_detailed(uid, query=None, cuisine=None, max_price=None, min_rating=No
         if problem(p, d, avoid) or base_name(d["name"]) in excluded: continue
         x = dish(p, d)
         if ((restaurant_id and r["id"] != restaurant_id)
-            or (query and query.lower() not in f"{d['name']} {r['name']}".lower())
+            or (query and (base_name(d["name"]) not in SWEETS if query.lower() in SWEET_WORDS
+                          else query.lower() not in f"{d['name']} {r['name']}".lower()))
             or (cuisine and cuisine.lower() != r["cuisine"].lower())
             or (max_price is not None and d["price"] > max_price)
             or (min_rating is not None and d["rating"] < min_rating)
