@@ -91,10 +91,13 @@ def _client_ip(request: Request) -> str:
 @mcp.tool()
 def search_restaurants(ctx: Context, query: str | None = None, cuisine: str | None = None, max_price: int | None = None,
         min_rating: float | None = None, max_eta: int | None = None, min_spice: int | None = None,
-        max_spice: int | None = None, veg_only: bool = False, avoid_allergens: list[str] | None = None) -> Dishes:
-    """Search open restaurants' dishes that are safe for this user. query matches dish or restaurant name."""
+        max_spice: int | None = None, veg_only: bool = False, avoid_allergens: list[str] | None = None,
+        exclude_names: list[str] | None = None) -> Dishes:
+    """Search open restaurants' dishes that are safe for this user. query matches dish or restaurant name.
+    exclude_names skips dishes (all sizes) the user has already seen or does not want."""
     return Dishes(**core.search_detailed(uid(ctx), query, cuisine, max_price, min_rating, max_eta,
-                                          min_spice, max_spice, veg_only, avoid_allergens))
+                                          min_spice, max_spice, veg_only, avoid_allergens,
+                                          exclude_names=exclude_names))
 
 @mcp.tool()
 def get_menu(ctx: Context, restaurant_id: str, avoid_allergens: list[str] | None = None) -> Dishes:

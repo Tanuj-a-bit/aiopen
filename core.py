@@ -1,4 +1,5 @@
 """Business rules. Every guardrail lives here, so the MCP server, REST and agent share it."""
+import re
 import hashlib, json, math, os, secrets, smtplib, sqlite3, threading, time
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
@@ -657,14 +658,15 @@ def _relax_suggestions(query=None, cuisine=None, max_price=None, min_rating=None
     return suggestions
 
 def search_detailed(uid, query=None, cuisine=None, max_price=None, min_rating=None, max_eta=None,
-                    min_spice=None, max_spice=None, veg_only=False, avoid_allergens=None, restaurant_id=None, limit=8):
+                    min_spice=None, max_spice=None, veg_only=False, avoid_allergens=None, restaurant_id=None, limit=8, exclude_names=None):
     p, c = load(uid)
+    excluded = {base_name(n) for n in exclude_names or []}
     avoid = set(c["avoid"]) | allergens(avoid_allergens)
     out = []
     target_spice = ((min_spice + max_spice) / 2.0) if (min_spice is not None and max_spice is not None) else (min_spice if min_spice is not None else max_spice)
     for d in D.values():
         r = R[d["restaurant_id"]]
-        if problem(p, d, avoid): continue
+        if problem(p, d, avoid) or base_name(d["name"]) in excluded: continue
         x = dish(p, d)
         if ((restaurant_id and r["id"] != restaurant_id)
             or (query and query.lower() not in f"{d['name']} {r['name']}".lower())
@@ -692,9 +694,13 @@ def search_detailed(uid, query=None, cuisine=None, max_price=None, min_rating=No
     return {"dishes": trimmed, "relax_suggestions": relax}
 
 def search(uid, query=None, cuisine=None, max_price=None, min_rating=None, max_eta=None,
-           min_spice=None, max_spice=None, veg_only=False, avoid_allergens=None, restaurant_id=None, limit=8):
+           min_spice=None, max_spice=None, veg_only=False, avoid_allergens=None, restaurant_id=None, limit=8, exclude_names=None):
     return search_detailed(uid, query, cuisine, max_price, min_rating, max_eta,
-                           min_spice, max_spice, veg_only, avoid_allergens, restaurant_id, limit)["dishes"]
+                           min_spice, max_spice, veg_only, avoid_allergens, restaurant_id, limit, exclude_names)["dishes"]
+
+def base_name(name):
+    """'Dabeli (Large)' and 'Dabeli (Regular)' are the same dish to a person."""
+    return re.sub(r"\s*\(.*?\)", "", name).strip().lower()
 
 def view(uid):
     p, c = load(uid)
