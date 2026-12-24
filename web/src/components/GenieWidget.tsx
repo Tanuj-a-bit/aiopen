@@ -3,9 +3,62 @@
 import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Sparkles, X, Send, Mic, MicOff, CheckCircle2, ChevronDown, ShieldCheck } from "lucide-react";
+import {
+  Sparkles,
+  X,
+  Send,
+  Mic,
+  MicOff,
+  CheckCircle2,
+  XCircle,
+  ShieldCheck,
+  RotateCcw,
+  Check,
+  Loader2,
+  ShoppingBag,
+} from "lucide-react";
 import { useApp } from "./AppProvider";
 import { getCsrfCookie } from "@/lib/api";
+
+const TOOL_LABELS: Record<string, string> = {
+  search_restaurants: "Searched dishes",
+  get_menu: "Checked menu",
+  add_to_cart: "Updated cart",
+  view_cart: "Viewed cart",
+  preview_order: "Prepared preview",
+  place_order: "Placed order",
+  track_order: "Tracked order",
+  cancel_order: "Cancelled order",
+};
+
+/** Render **bold** and `code` safely as React nodes without dangerouslySetInnerHTML. */
+function FormattedText({ text }: { text: string }) {
+  const parts = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+  return (
+    <>
+      {parts.map((part, idx) => {
+        if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
+          return (
+            <strong key={idx} className="font-bold">
+              {part.slice(2, -2)}
+            </strong>
+          );
+        }
+        if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
+          return (
+            <code
+              key={idx}
+              className="rounded bg-black/5 px-1 py-0.5 font-mono text-[12px]"
+            >
+              {part.slice(1, -1)}
+            </code>
+          );
+        }
+        return <React.Fragment key={idx}>{part}</React.Fragment>;
+      })}
+    </>
+  );
+}
 
 export function GenieWidget() {
   const {
@@ -18,11 +71,14 @@ export function GenieWidget() {
     messages,
     setMessages,
     refreshCart,
+    clearCart,
     setActiveOrderId,
   } = useApp();
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
   const [listening, setListening] = useState(false);
+  const [rejecting, setRejecting] = useState(false);
+  const [expandedTool, setExpandedTool] = useState<string | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
   const router = useRouter();
 
@@ -133,6 +189,42 @@ export function GenieWidget() {
     }
   };
 
+  const handleReject = async () => {
+    if (rejecting || sending) return;
+    setRejecting(true);
+    try {
+      await clearCart();
+      setMessages((prev) => [
+        ...prev,
+        { role: "user", text: "Reject order", tools: [] },
+        {
+          role: "assistant",
+          text: "No problem — I've cancelled that preview and cleared your cart. Tell me what you'd like instead!",
+          tools: [],
+        },
+      ]);
+    } catch (e: any) {
+      setMessages((prev) => [
+        ...prev,
+        { role: "assistant", text: e?.message || "Could not clear cart.", tools: [] },
+      ]);
+    } finally {
+      setRejecting(false);
+    }
+  };
+
+  const handleResetChat = () => {
+    if (sending) return;
+    setExpandedTool(null);
+    setMessages([
+      {
+        role: "assistant",
+        text: "Hi! I'm Genie. Tell me what you're craving, your budget, or any allergies — I'll find safe dishes and prepare a cart preview for your confirmation.",
+        tools: [],
+      },
+    ]);
+  };
+
   const toggleVoice = () => {
     const w = window as any;
     const SR = w.SpeechRecognition || w.webkitSpeechRecognition;
@@ -158,7 +250,7 @@ export function GenieWidget() {
         <button
           onClick={() => setGenieOpen(true)}
           aria-label="Ask Genie"
-          className="fixed bottom-5 right-5 z-50 inline-flex items-center gap-2 rounded-full bg-brand px-5 py-3.5 text-sm font-bold text-white shadow-float transition hover:scale-[1.03] hover:bg-brand-dark"
+          className="fixed bottom-5 right-5 z-50 inline-flex items-center gap-2 rounded-full bg-gradient-to-r from-brand to-orange-500 px-5 py-3.5 text-sm font-bold text-white shadow-float transition hover:scale-[1.03] hover:brightness-105"
         >
           <Sparkles className="h-4 w-4" />
           <span>Ask Genie</span>
@@ -169,101 +261,161 @@ export function GenieWidget() {
         <div
           role="dialog"
           aria-label="Genie chat assistant"
-          className="fixed inset-0 z-50 flex flex-col bg-white sm:inset-auto sm:bottom-5 sm:right-5 sm:h-[620px] sm:w-[410px] sm:rounded-3xl sm:border sm:border-zinc-200 sm:shadow-2xl"
+          className="fixed inset-0 z-50 flex flex-col overflow-hidden bg-zinc-50 sm:inset-auto sm:bottom-5 sm:right-5 sm:h-[650px] sm:w-[420px] sm:rounded-3xl sm:border sm:border-zinc-200/80 sm:shadow-2xl"
         >
           {/* Header */}
-          <div className="flex items-center justify-between border-b border-zinc-100 px-4 py-3">
+          <div className="flex items-center justify-between bg-gradient-to-r from-brand to-orange-500 px-4 py-3.5 text-white shadow-sm">
             <div className="flex items-center gap-2.5">
-              <div className="flex h-9 w-9 items-center justify-center rounded-full bg-brand-soft text-brand">
-                <Sparkles className="h-4 w-4" />
+              <div className="flex h-9 w-9 items-center justify-center rounded-2xl bg-white/20 backdrop-blur-sm">
+                <Sparkles className="h-4 w-4 text-white" />
               </div>
               <div>
-                <p className="text-sm font-bold text-ink">Genie</p>
+                <p className="text-sm font-extrabold tracking-tight">Genie</p>
                 {mcpConnected ? (
-                  <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700">
+                  <span className="inline-flex items-center gap-1 rounded-full bg-white/20 px-2 py-0.5 text-[10px] font-semibold text-white">
                     <ShieldCheck className="h-3 w-3" /> Connected via MCP
                   </span>
                 ) : (
-                  <span className="text-[11px] text-muted">Guardrailed AI ordering</span>
+                  <span className="text-[11px] text-white/85">Guardrailed AI ordering</span>
                 )}
               </div>
             </div>
-            <button
-              onClick={() => setGenieOpen(false)}
-              aria-label="Close Genie chat"
-              className="rounded-full p-2 text-zinc-500 transition hover:bg-zinc-100 hover:text-ink"
-            >
-              <X className="h-5 w-5" />
-            </button>
+            <div className="flex items-center gap-1">
+              <button
+                onClick={handleResetChat}
+                title="New chat"
+                aria-label="New chat"
+                className="rounded-full p-2 text-white/85 transition hover:bg-white/15 hover:text-white"
+              >
+                <RotateCcw className="h-4 w-4" />
+              </button>
+              <button
+                onClick={() => setGenieOpen(false)}
+                aria-label="Close Genie chat"
+                className="rounded-full p-2 text-white/85 transition hover:bg-white/15 hover:text-white"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
           </div>
 
           {/* Messages */}
-          <div className="flex-1 space-y-3 overflow-y-auto px-4 py-4">
+          <div className="flex-1 space-y-3.5 overflow-y-auto px-4 py-4">
             {messages.map((m, i) => (
               <div key={i} className={`flex flex-col ${m.role === "user" ? "items-end" : "items-start"}`}>
                 {m.tools && m.tools.length > 0 && (
-                  <div className="mb-1.5 w-full max-w-[92%] space-y-1">
-                    {m.tools.map((t, ti) => (
-                      <details
-                        key={t.id || ti}
-                        className="rounded-xl border border-zinc-200 bg-zinc-50 px-2.5 py-1.5 text-[11px]"
-                      >
-                        <summary className="flex cursor-pointer items-center justify-between font-mono font-semibold text-zinc-700">
-                          <span className="truncate">{t.name}</span>
-                          <ChevronDown className="h-3 w-3 shrink-0 text-zinc-400" />
-                        </summary>
-                        <pre className="mt-1.5 max-h-32 overflow-auto whitespace-pre-wrap break-words text-[10px] text-zinc-600">
-                          {JSON.stringify({ args: t.args, result: t.result ?? "running..." }, null, 2)}
+                  <div className="mb-2 w-full max-w-[92%]">
+                    <div className="flex flex-wrap gap-1.5">
+                      {m.tools.map((t, ti) => {
+                        const key = `${i}-${t.id || ti}`;
+                        const isOpen = expandedTool === key;
+                        const done = t.result !== undefined;
+                        return (
+                          <button
+                            key={key}
+                            type="button"
+                            onClick={() => setExpandedTool(isOpen ? null : key)}
+                            className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium transition ${
+                              t.error
+                                ? "border-red-200 bg-red-50 text-red-700"
+                                : isOpen
+                                  ? "border-brand bg-brand-soft text-brand"
+                                  : "border-zinc-200 bg-white text-zinc-600 hover:border-zinc-300"
+                            }`}
+                          >
+                            {done ? (
+                              <Check className="h-3 w-3 text-emerald-600" />
+                            ) : (
+                              <Loader2 className="h-3 w-3 animate-spin text-brand" />
+                            )}
+                            <span>{TOOL_LABELS[t.name] || t.name}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {m.tools.map((t, ti) => {
+                      const key = `${i}-${t.id || ti}`;
+                      if (expandedTool !== key) return null;
+                      return (
+                        <pre
+                          key={`${key}-detail`}
+                          className="mt-1.5 max-h-36 overflow-auto whitespace-pre-wrap break-words rounded-2xl border border-zinc-200 bg-white p-2.5 font-mono text-[10px] text-zinc-600 shadow-sm"
+                        >
+                          {JSON.stringify({ tool: t.name, args: t.args, result: t.result ?? "running..." }, null, 2)}
                         </pre>
-                      </details>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
+
                 <div
-                  className={`max-w-[88%] whitespace-pre-wrap rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed ${
+                  className={`max-w-[88%] whitespace-pre-wrap rounded-2xl px-4 py-2.5 text-[13.5px] leading-relaxed shadow-sm ${
                     m.role === "user"
                       ? "rounded-br-sm bg-brand text-white"
-                      : "rounded-bl-sm bg-zinc-100 text-ink"
+                      : "rounded-bl-sm border border-zinc-200/70 bg-white text-ink"
                   }`}
                 >
-                  {m.text || (sending && i === messages.length - 1 ? "Thinking…" : "")}
+                  {m.text ? (
+                    <FormattedText text={m.text} />
+                  ) : sending && i === messages.length - 1 ? (
+                    <span className="inline-flex items-center gap-1.5 text-muted">
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-brand" /> Finding safe dishes…
+                    </span>
+                  ) : (
+                    ""
+                  )}
                 </div>
               </div>
             ))}
             <div ref={endRef} />
           </div>
 
-          {/* Live Cart Preview Bar */}
+          {/* Live Cart Preview Card */}
           {cart.items.length > 0 && (
-            <div className="mx-3 mb-2 flex items-center justify-between rounded-2xl border border-orange-100 bg-brand-soft px-3 py-2 text-xs">
-              <div>
-                <p className="font-semibold text-ink">
-                  {cart.items.length} item(s) · ₹{cart.total}
-                </p>
-                <p className="text-[11px] text-zinc-600">
-                  {cart.eta_minutes ? `ETA ~${cart.eta_minutes} min` : "Ready to preview"}
-                </p>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <button
-                  onClick={() => sendMessage("yes")}
-                  className="inline-flex items-center gap-1 rounded-full bg-brand px-3 py-1.5 text-[11px] font-bold text-white hover:bg-brand-dark"
-                >
-                  <CheckCircle2 className="h-3 w-3" /> Confirm
-                </button>
+            <div className="mx-3 mb-2 rounded-2xl border border-orange-200/80 bg-white p-3 shadow-card">
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-ink">
+                    <ShoppingBag className="h-3.5 w-3.5 shrink-0 text-brand" />
+                    <span className="truncate">
+                      {cart.items.map((it) => `${it.quantity || 1}× ${it.name}`).join(", ")}
+                    </span>
+                  </div>
+                  <p className="mt-0.5 text-[11px] text-muted">
+                    Total <strong className="text-ink">₹{cart.total}</strong>
+                    {cart.eta_minutes ? ` · ETA ~${cart.eta_minutes} min` : ""}
+                  </p>
+                </div>
                 <Link
                   href="/cart"
                   onClick={() => setGenieOpen(false)}
-                  className="rounded-full bg-white px-2.5 py-1.5 text-[11px] font-semibold text-ink"
+                  className="shrink-0 text-[11px] font-semibold text-brand hover:underline"
                 >
-                  View
+                  Cart
                 </Link>
+              </div>
+
+              <div className="mt-2.5 flex items-center gap-2">
+                <button
+                  onClick={() => sendMessage("yes")}
+                  disabled={sending || rejecting}
+                  className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-bold text-white transition hover:bg-emerald-700 disabled:opacity-50"
+                >
+                  <CheckCircle2 className="h-3.5 w-3.5" /> Confirm order
+                </button>
+                <button
+                  onClick={handleReject}
+                  disabled={sending || rejecting}
+                  className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-bold text-red-700 transition hover:bg-red-100 disabled:opacity-50"
+                >
+                  <XCircle className="h-3.5 w-3.5" /> Reject
+                </button>
               </div>
             </div>
           )}
 
           {/* Quick prompts */}
-          <div className="no-scrollbar flex gap-1.5 overflow-x-auto border-t border-zinc-100 px-3 py-2">
+          <div className="no-scrollbar flex gap-1.5 overflow-x-auto border-t border-zinc-200/70 bg-white px-3 py-2">
             {[
               "Spicy veg under ₹300",
               "Light dinner under ₹350",
@@ -272,7 +424,7 @@ export function GenieWidget() {
               <button
                 key={p}
                 onClick={() => sendMessage(p)}
-                className="shrink-0 rounded-full border border-zinc-200 bg-white px-2.5 py-1 text-[11px] font-medium text-zinc-700 hover:border-brand hover:text-brand"
+                className="shrink-0 rounded-full border border-zinc-200 bg-zinc-50 px-3 py-1 text-[11px] font-medium text-zinc-700 transition hover:border-brand hover:bg-brand-soft hover:text-brand"
               >
                 {p}
               </button>
@@ -285,7 +437,7 @@ export function GenieWidget() {
               e.preventDefault();
               sendMessage();
             }}
-            className="flex items-center gap-2 border-t border-zinc-100 p-3"
+            className="flex items-center gap-2 border-t border-zinc-100 bg-white p-3"
           >
             <button
               type="button"
