@@ -327,6 +327,8 @@ def build_system_prompt(uid: int) -> str:
         "and wait for a second explicit 'yes' before calling place_order with the new confirmation_id.\n"
         "9. If the user names a restaurant or a dish type without an exact dish, search and show up to 3 options; "
         "do not ask which dish. If the user says keep, do not offer the replacement again.\n"
+        "10. Never write tables or numbered dish lists; the app shows dishes as cards. After a search, reply with "
+        "one short sentence naming the dishes.\n"
         "8. Speed: Search once using all filters together, then act on those results. Do not call get_menu or "
         "view_cart when you already have what you need.\n"
         "7. Style: Be concise, friendly, and support Hinglish naturally if the user writes in Hinglish."
@@ -683,19 +685,21 @@ async def stream_chat(
     }
 
     final_state = initial_state
-    found, changed = [], False
+    found, changed, reply = [], False, ""
     async for update in graph.astream(initial_state, stream_mode="updates"):
         for node_state in update.values():
             final_state = node_state
             for ev in node_state.get("events", []):
+                if ev["type"] == "token":
+                    reply += ev["text"]
                 if ev["type"] == "cart":
                     changed = True
                 if ev.get("name") in ("search_restaurants", "get_menu") and ev["type"] == "tool_result" and not ev["error"]:
-                    found = ev["result"]["dishes"] or found
+                    found = found + ev["result"]["dishes"]
                 yield ev
 
     if found and not changed:
-        yield {"type": "choices", "options": choices.from_search(uid, found)}
+        yield {"type": "choices", "options": choices.from_search(uid, found, reply)}
 
     yield {
         "type": "done",

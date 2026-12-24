@@ -393,7 +393,9 @@ export function GenieWidget() {
                   }`}
                 >
                   {m.text ? (
-                    <FormattedText text={m.text} />
+                    <FormattedText
+                      text={m.choices?.some((c) => c.dish) ? m.text.replace(/^\s*\|.*$\n?/gm, "").trim() : m.text}
+                    />
                   ) : sending && i === messages.length - 1 ? (
                     <span className="inline-flex items-center gap-1.5 text-muted">
                       <Loader2 className="h-3.5 w-3.5 animate-spin text-brand" /> Finding safe dishes…
@@ -411,7 +413,24 @@ export function GenieWidget() {
                         onClick={() => sendMessage(c.send)}
                         className="min-h-[44px] rounded-xl border border-brand/40 bg-white px-3 py-2 text-left text-[13px] font-semibold text-brand hover:bg-brand-soft"
                       >
-                        {c.label}
+                        {c.dish ? (
+                          <span className="flex items-center justify-between gap-3">
+                            <span className="min-w-0">
+                              <span className="block text-ink">{c.dish.name}</span>
+                              <span className="block text-[11px] font-normal text-muted">{c.dish.restaurant}</span>
+                              <span className="block text-[11px] font-normal text-muted">
+                                ★ {c.dish.rating}, {c.dish.eta_minutes} min
+                              </span>
+                              {c.swap && <span className="block text-[11px] text-red-700">Replaces your cart</span>}
+                            </span>
+                            <span className="shrink-0 text-right">
+                              <span className="block text-sm text-ink">₹{c.dish.price}</span>
+                              <span className="mt-1 inline-block rounded-full bg-brand px-3 py-1 text-[11px] text-white">Add</span>
+                            </span>
+                          </span>
+                        ) : (
+                          c.label
+                        )}
                       </button>
                     ))}
                   </div>

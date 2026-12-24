@@ -26,15 +26,19 @@ def over_budget(uid, qty, limit):
         opts.append(opt(f"{fits} fit · ₹{rest + d['price'] * fits}", f"make it {fits}"))
     return text, opts
 
-def from_search(uid, dishes):
+def from_search(uid, dishes, reply=""):
     """Up to three one-tap picks. Says so when a pick would replace the cart."""
     items = core.load(uid)[1]["items"]
     here = {core.D[i]["restaurant_id"] for i in items}
     out = []
-    for d in dishes[:3]:
+    # cards follow the dishes the reply talks about, in the same order
+    low = reply.lower()
+    named = sorted((d for d in dishes if d["name"].lower() in low), key=lambda d: low.index(d["name"].lower()))
+    for d in list({d["dish_id"]: d for d in named or dishes}.values())[:3]:
         swap = bool(here) and here != {d["restaurant_id"]}
         label = f"{d['name']} · ₹{d['price']}" + (" (replaces cart)" if swap else "")
-        out.append(opt(label, f"{'Clear my cart and add' if swap else 'Add'} {d['name']}"))
+        out.append(opt(label, f"{'Clear my cart and add' if swap else 'Add'} {d['name']}")
+                   | {"dish": {k: d[k] for k in ("name", "restaurant", "price", "rating", "eta_minutes")}, "swap": swap})
     if out and items:
         out.append(opt("Keep my cart", "keep my cart"))
     return out

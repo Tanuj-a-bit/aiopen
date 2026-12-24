@@ -15,7 +15,12 @@ export interface ChatMessage {
   role: "user" | "assistant";
   text: string;
   tools?: ToolTrace[];
-  choices?: { label: string; send: string }[];
+  choices?: {
+    label: string;
+    send: string;
+    swap?: boolean;
+    dish?: { name: string; restaurant: string; price: number; rating: number; eta_minutes: number };
+  }[];
 }
 
 export interface Coords {
