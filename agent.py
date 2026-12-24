@@ -16,15 +16,15 @@ TOOLS = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "query": {"type": "string"},
-                    "cuisine": {"type": "string"},
-                    "max_price": {"type": "integer"},
-                    "min_rating": {"type": "number"},
-                    "max_eta": {"type": "integer"},
-                    "min_spice": {"type": "integer"},
-                    "max_spice": {"type": "integer"},
-                    "veg_only": {"type": "boolean"},
-                    "avoid_allergens": {"type": "array", "items": {"type": "string"}},
+                    "query": {"type": ["string", "null"]},
+                    "cuisine": {"type": ["string", "null"]},
+                    "max_price": {"type": ["integer", "null"]},
+                    "min_rating": {"type": ["number", "null"]},
+                    "max_eta": {"type": ["integer", "null"]},
+                    "min_spice": {"type": ["integer", "null"]},
+                    "max_spice": {"type": ["integer", "null"]},
+                    "veg_only": {"type": ["boolean", "null"]},
+                    "avoid_allergens": {"type": ["array", "null"], "items": {"type": "string"}},
                 },
             },
         },
@@ -38,7 +38,7 @@ TOOLS = [
                 "type": "object",
                 "properties": {
                     "restaurant_id": {"type": "string"},
-                    "avoid_allergens": {"type": "array", "items": {"type": "string"}},
+                    "avoid_allergens": {"type": ["array", "null"], "items": {"type": "string"}},
                 },
                 "required": ["restaurant_id"],
             },
@@ -53,10 +53,10 @@ TOOLS = [
                 "type": "object",
                 "properties": {
                     "dish_id": {"type": "string"},
-                    "quantity": {"type": "integer", "default": 1},
-                    "replace": {"type": "boolean", "default": False},
-                    "avoid_allergens": {"type": "array", "items": {"type": "string"}},
-                    "max_total": {"type": "integer"},
+                    "quantity": {"type": ["integer", "null"], "default": 1},
+                    "replace": {"type": ["boolean", "null"], "default": False},
+                    "avoid_allergens": {"type": ["array", "null"], "items": {"type": "string"}},
+                    "max_total": {"type": ["integer", "null"]},
                 },
                 "required": ["dish_id"],
             },
@@ -161,13 +161,13 @@ def gate_order(pending: str | None, last_user: str) -> str:
 
 _ALLERGEN_WORDS = "|".join(sorted(list(core.ALLERGENS) + list(core.ALIASES.keys()), key=len, reverse=True))
 _NEG_ALLERGEN_RE = re.compile(
-    rf"(?:no|without|avoid|allergic to|allergy to|free of)\s+({_ALLERGEN_WORDS})\b"
-    rf"|\b({_ALLERGEN_WORDS})[-\s]+free\b",
+    rf"(?:no|without|avoid|allergic to|allergy to|free of|bina)\s+({_ALLERGEN_WORDS})\b"
+    rf"|\b({_ALLERGEN_WORDS})(?:[-\s]+free|\s+ke\s+bina)\b",
     re.I,
 )
 _MAX_TOTAL_RE = re.compile(
     r"(?:under|below|within|less than|max(?:imum)?(?:\s+of)?|budget(?:\s+of)?)\s*(?:rs\.?|inr|₹)?\s*(\d{2,5})\b"
-    r"|(?:rs\.?|inr|₹)\s*(\d{2,5})\s*(?:ke andar|tak|max)\b",
+    r"|(?:rs\.?|inr|₹)?\s*(\d{2,5})\s*(?:ke andar|tak|max)\b",
     re.I,
 )
 
@@ -210,18 +210,21 @@ def build_system_prompt(uid: int) -> str:
     p = core.get_profile(uid)
     prefs = core.get_preferences(uid)
     mem = ""
-    if prefs["order_count"] > 0:
-        mem = (f"\nPast order memory ({prefs['order_count']} orders): "
-               f"favorite restaurants={prefs['favorite_restaurants']}, favorite dishes={prefs['favorite_dishes']}.")
+    if prefs["order_count"] > 0 and prefs.get("usual_order"):
+        usual_desc = ", ".join(f"{u['name']} at {u['restaurant']} (₹{u['price']})" for u in prefs["usual_order"])
+        mem = (f"\nPast order memory ({prefs['order_count']} orders, verified safe & open right now): "
+               f"usual_order=[{usual_desc}], favorite_restaurants={prefs['favorite_restaurants']}.")
     return (
         "You are Genie, Twiggy's helpful food-ordering assistant.\n"
         f"User profile: city={p['city']}, diet={p['diet']}, allergens={p['allergens']}, "
         f"default_budget=₹{p['budget']}, address={p.get('address') or 'city centre'}.\n"
         f"Current time: {time_context()}.{mem}\n\n"
         "Rules:\n"
-        "1. Ask vs Act:\n"
+        "1. Ask vs Browse vs Act:\n"
         "   - ASK ONE concise clarifying question (do not add to cart) ONLY when the request is genuinely vague or missing context "
         "(e.g., 'something nice', or 'make it two' when the cart is empty and no dish was named).\n"
+        "   - WHEN BROWSING (e.g., 'show me options', 'what's good', 'browse', 'suggest dishes'): call search_restaurants, show "
+        "up to 3 safe choices (with restaurant, price, rating, ETA, reason), and ask which one they want.\n"
         "   - OTHERWISE ACT: search (`search_restaurants` / `get_menu`), pick the best-rated safe match (respecting price, ETA, spice, "
         "diet, allergens), add it with `add_to_cart` (passing `avoid_allergens` and `max_total` if stated), which also returns "
         "the preview. Show it and ask the user to reply 'yes'; do not call preview_order after add_to_cart.\n"
@@ -428,6 +431,7 @@ def build_agent_graph(client: AsyncOpenAI, model: str, exe: Any, uid: int, max_s
                 args = json.loads(tc["arguments"] or "{}")
             except json.JSONDecodeError:
                 args = {}
+            args = {k: v for k, v in args.items() if v is not None}
             tool_call_count += 1
             events.append({"type": "tool_call", "id": tc_id, "name": name, "args": args})
 

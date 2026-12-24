@@ -42,6 +42,8 @@ Returns `{"token": "..."}`.
 - **Header**: `Authorization: Bearer <token>`
 - **MCP Inspector**: `npx @modelcontextprotocol/inspector`
 - **Exposed Tools**: `search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`
+- **Token Expiry**: Eval & MCP bearer tokens expire after 30 days (`MCP_TOKEN_TTL_SECONDS`) and are rejected once expired.
+- **Cart & Order Reliability**: `add_to_cart` supports quantity updates (`0` removes) and invalidates any prior `confirmation_id`; `place_order` is serialized per user to prevent duplicate orders; structured errors return `code`, `message`, and `next_step`.
 
 ## REST API
 

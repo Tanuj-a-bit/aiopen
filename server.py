@@ -22,14 +22,19 @@ class Dish(BaseModel):
     dish_id: str; name: str; restaurant_id: str; restaurant: str; cuisine: str; price: int
     spice_level: int; allergens: list[str]; rating: float; eta_minutes: int
     prep_minutes: int | None = None; travel_minutes: int | None = None
+    reason: str | None = None
 class Dishes(BaseModel):
     dishes: list[Dish]
+    relax_suggestions: list[str] = []
 class Line(Dish):
     quantity: int
 class Cart(BaseModel):
     items: list[Line]; total: int; max_total: int | None; avoiding: list[str]; over_budget: bool; eta_minutes: int
 class Preview(Cart):
     confirmation_id: str; needs_second_confirmation: bool
+    subtotal: int | None = None; delivery_fee: int = 0; platform_fee: int = 0
+    delivery_address: str | None = None; expires_at: str | None = None
+    expires_in_seconds: int = 300; budget_warning: str | None = None
 class Placed(BaseModel):
     status: str; total: int; message: str; order_id: str | None = None; confirmation_id: str | None = None
 class Order(BaseModel):
@@ -41,7 +46,9 @@ mcp = FastMCP("twiggy", host="0.0.0.0", stateless_http=True, json_response=True,
 
 def uid(ctx: Context) -> int:
     header = ctx.request_context.request.headers.get("authorization", "")
-    user = core.auth(header.removeprefix("Bearer "))
+    if not header.startswith("Bearer "):
+        raise ValueError("Unauthorized")
+    user = core.auth(header[7:])
     if not user: raise ValueError("Unauthorized")
     return user
 
@@ -86,12 +93,14 @@ def search_restaurants(ctx: Context, query: str | None = None, cuisine: str | No
         min_rating: float | None = None, max_eta: int | None = None, min_spice: int | None = None,
         max_spice: int | None = None, veg_only: bool = False, avoid_allergens: list[str] | None = None) -> Dishes:
     """Search open restaurants' dishes that are safe for this user. query matches dish or restaurant name."""
-    return Dishes(dishes=core.search(uid(ctx), query, cuisine, max_price, min_rating, max_eta,
-                                     min_spice, max_spice, veg_only, avoid_allergens))
+    return Dishes(**core.search_detailed(uid(ctx), query, cuisine, max_price, min_rating, max_eta,
+                                          min_spice, max_spice, veg_only, avoid_allergens))
 
 @mcp.tool()
 def get_menu(ctx: Context, restaurant_id: str, avoid_allergens: list[str] | None = None) -> Dishes:
     """Menu of one restaurant, limited to dishes safe for this user."""
+    if restaurant_id not in core.R:
+        raise ValueError(f"Unknown restaurant '{restaurant_id}'")
     return Dishes(dishes=core.search(uid(ctx), restaurant_id=restaurant_id, avoid_allergens=avoid_allergens, limit=50))
 
 @mcp.tool()
@@ -127,8 +136,10 @@ def cancel_order(ctx: Context, order_id: str) -> Order:
 
 def _handle_err(e: Exception) -> JSONResponse:
     if isinstance(e, PermissionError):
-        return JSONResponse({"error": str(e)}, status_code=401)
-    return JSONResponse({"error": str(e)}, status_code=400)
+        return JSONResponse({"error": str(e), "code": "UNAUTHORIZED", "message": str(e), "next_step": "Sign in or pass a valid Bearer token"}, status_code=401)
+    if isinstance(e, core.TwiggyError):
+        return JSONResponse({"error": str(e), "code": e.code, "message": e.message, "next_step": e.next_step}, status_code=400)
+    return JSONResponse({"error": str(e), "code": "BAD_REQUEST", "message": str(e), "next_step": "Check your inputs and try again"}, status_code=400)
 
 _HANDLED = (PermissionError, ValueError, KeyError, TypeError, AttributeError) + core.IntegrityError
 
@@ -140,6 +151,13 @@ async def lifespan(_app: FastAPI):
         yield
 
 app = FastAPI(title="Twiggy Genie", version="2.0.0", lifespan=lifespan)
+
+@app.exception_handler(Exception)
+async def _unhandled_exception_handler(_request: Request, _exc: Exception):
+    return JSONResponse(
+        {"error": "Internal server error", "code": "INTERNAL_ERROR", "message": "Something went wrong on the server", "next_step": "Please try again shortly"},
+        status_code=500,
+    )
 
 app.add_middleware(
     CORSMiddleware,
@@ -463,6 +481,7 @@ async def cart_delete(request: Request):
     try:
         u = req_uid(request, check_csrf=True)
         core.save(u, core.empty())
+        core.clear_confirmations(u)
         return core.view(u)
     except _HANDLED as e:
         return _handle_err(e)

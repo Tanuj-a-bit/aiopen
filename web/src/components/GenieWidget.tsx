@@ -16,6 +16,7 @@ import {
   Check,
   Loader2,
   ShoppingBag,
+  Clock,
 } from "lucide-react";
 import { useApp } from "./AppProvider";
 import { getCsrfCookie } from "@/lib/api";
@@ -72,6 +73,7 @@ export function GenieWidget() {
     setMessages,
     refreshCart,
     clearCart,
+    activeOrderId,
     setActiveOrderId,
   } = useApp();
   const [input, setInput] = useState("");
@@ -79,12 +81,42 @@ export function GenieWidget() {
   const [listening, setListening] = useState(false);
   const [rejecting, setRejecting] = useState(false);
   const [expandedTool, setExpandedTool] = useState<string | null>(null);
+  const [liveOrder, setLiveOrder] = useState<{ order_id: string; status: string; total: number } | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
   const router = useRouter();
 
   useEffect(() => {
     if (genieOpen) endRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, genieOpen]);
+  }, [messages, genieOpen, liveOrder]);
+
+  useEffect(() => {
+    if (!activeOrderId) {
+      setLiveOrder(null);
+      return;
+    }
+    const es = new EventSource(`/api/orders/${encodeURIComponent(activeOrderId)}/stream`, {
+      withCredentials: true,
+    });
+    es.onmessage = (e) => {
+      try {
+        const data = JSON.parse(e.data);
+        if (data.error) {
+          es.close();
+          return;
+        }
+        setLiveOrder(data);
+        if (data.status === "DELIVERED" || data.status === "CANCELLED") {
+          es.close();
+        }
+      } catch {
+        // ignore malformed SSE chunk
+      }
+    };
+    es.onerror = () => {
+      es.close();
+    };
+    return () => es.close();
+  }, [activeOrderId]);
 
   const sendMessage = async (textOverride?: string) => {
     const text = (textOverride ?? input).trim();
@@ -369,6 +401,30 @@ export function GenieWidget() {
             ))}
             <div ref={endRef} />
           </div>
+
+          {/* Live Order Tracking (SSE) */}
+          {liveOrder && (
+            <div className="mx-3 mb-2 flex items-center justify-between gap-2 rounded-2xl border border-emerald-200 bg-emerald-50/80 px-3 py-2 text-xs shadow-sm">
+              <div className="flex items-center gap-2 min-w-0">
+                <Clock className="h-3.5 w-3.5 shrink-0 text-emerald-700" />
+                <span className="truncate font-semibold text-emerald-900">
+                  Order {liveOrder.order_id} · ₹{liveOrder.total}
+                </span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <span className="rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white">
+                  {liveOrder.status.replace(/_/g, " ")}
+                </span>
+                <Link
+                  href="/orders"
+                  onClick={() => setGenieOpen(false)}
+                  className="text-[11px] font-semibold text-emerald-800 hover:underline"
+                >
+                  Track
+                </Link>
+              </div>
+            </div>
+          )}
 
           {/* Live Cart Preview Card */}
           {cart.items.length > 0 && (

@@ -1,5 +1,5 @@
 """Business rules. Every guardrail lives here, so the MCP server, REST and agent share it."""
-import hashlib, json, math, os, secrets, smtplib, sqlite3, time
+import hashlib, json, math, os, secrets, smtplib, sqlite3, threading, time
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from pathlib import Path
@@ -81,7 +81,7 @@ class _DB:
     def _init_sqlite(self):
         self.conn.executescript("""
         CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, email TEXT UNIQUE, password TEXT, token TEXT UNIQUE,
-          google_sub TEXT UNIQUE, onboarding_complete INTEGER DEFAULT 1, profile TEXT, cart TEXT);
+          token_expires REAL, google_sub TEXT UNIQUE, onboarding_complete INTEGER DEFAULT 1, profile TEXT, cart TEXT);
         CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, user_id INTEGER, csrf_token TEXT, expires REAL);
         CREATE TABLE IF NOT EXISTS oauth_states(state TEXT PRIMARY KEY, nonce TEXT, code_verifier TEXT, expires REAL);
         CREATE TABLE IF NOT EXISTS email_otps(email TEXT PRIMARY KEY, otp_hash TEXT, payload TEXT, attempts INTEGER DEFAULT 0, expires REAL);
@@ -94,7 +94,7 @@ class _DB:
             with self.conn.cursor() as cur:
                 cur.execute("""
                 CREATE TABLE IF NOT EXISTS users(id SERIAL PRIMARY KEY, email TEXT UNIQUE, password TEXT, token TEXT UNIQUE,
-                  google_sub TEXT UNIQUE, onboarding_complete INTEGER DEFAULT 1, profile TEXT, cart TEXT);
+                  token_expires DOUBLE PRECISION, google_sub TEXT UNIQUE, onboarding_complete INTEGER DEFAULT 1, profile TEXT, cart TEXT);
                 CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, user_id INTEGER, csrf_token TEXT, expires DOUBLE PRECISION);
                 CREATE TABLE IF NOT EXISTS oauth_states(state TEXT PRIMARY KEY, nonce TEXT, code_verifier TEXT, expires DOUBLE PRECISION);
                 CREATE TABLE IF NOT EXISTS email_otps(email TEXT PRIMARY KEY, otp_hash TEXT, payload TEXT, attempts INTEGER DEFAULT 0, expires DOUBLE PRECISION);
@@ -104,9 +104,12 @@ class _DB:
 
     def _sb_exec(self, sql, params):
         s = " ".join(sql.split())
-        if s == "INSERT INTO users(email,password,token,profile,cart) VALUES(?,?,?,?,?)":
-            email, password, token, profile, cart = params
-            r = self.http.post("/users", json={"email": email, "password": password, "token": token, "profile": profile, "cart": cart})
+        if s == "INSERT INTO users(email,password,token,token_expires,profile,cart) VALUES(?,?,?,?,?,?)":
+            email, password, token, token_expires, profile, cart = params
+            r = self.http.post("/users", json={"email": email, "password": password, "token": token,
+                                               "token_expires": token_expires, "profile": profile, "cart": cart})
+            if r.status_code == 400 and "token_expires" in r.text:
+                r = self.http.post("/users", json={"email": email, "password": password, "token": token, "profile": profile, "cart": cart})
             if r.status_code == 409:
                 raise sqlite3.IntegrityError(r.text)
             r.raise_for_status()
@@ -115,13 +118,20 @@ class _DB:
             r = self.http.get("/users", params={"select": "id,password", "email": f"eq.{params[0]}", "limit": 1})
             r.raise_for_status()
             return _Rows([(x["id"], x["password"]) for x in r.json()])
-        if s == "UPDATE users SET token=? WHERE id=?":
-            self.http.patch("/users", params={"id": f"eq.{params[1]}"}, json={"token": params[0]}).raise_for_status()
-            return _Rows([])
-        if s == "SELECT id FROM users WHERE token=?":
-            r = self.http.get("/users", params={"select": "id", "token": f"eq.{params[0]}", "limit": 1})
+        if s == "UPDATE users SET token=?,token_expires=? WHERE id=?":
+            r = self.http.patch("/users", params={"id": f"eq.{params[2]}"}, json={"token": params[0], "token_expires": params[1]})
+            if r.status_code == 400 and "token_expires" in r.text:
+                r = self.http.patch("/users", params={"id": f"eq.{params[2]}"}, json={"token": params[0]})
             r.raise_for_status()
-            return _Rows([(x["id"],) for x in r.json()])
+            return _Rows([])
+        if s == "SELECT id,token_expires FROM users WHERE token=?":
+            r = self.http.get("/users", params={"select": "id,token_expires", "token": f"eq.{params[0]}", "limit": 1})
+            if r.status_code == 400 and "token_expires" in r.text:
+                r = self.http.get("/users", params={"select": "id", "token": f"eq.{params[0]}", "limit": 1})
+                r.raise_for_status()
+                return _Rows([(x["id"], None) for x in r.json()])
+            r.raise_for_status()
+            return _Rows([(x["id"], x.get("token_expires")) for x in r.json()])
         if s == "SELECT profile,cart FROM users WHERE id=?":
             r = self.http.get("/users", params={"select": "profile,cart", "id": f"eq.{params[0]}", "limit": 1})
             r.raise_for_status()
@@ -169,10 +179,13 @@ class _DB:
             r = self.http.get("/orders", params={"select": "id,placed,cancelled,body", "user_id": f"eq.{params[0]}", "order": "placed.desc", "limit": 20})
             r.raise_for_status()
             return _Rows([(x["id"], x["placed"], x["cancelled"], x["body"]) for x in r.json()])
-        if s == "INSERT INTO users(email,password,token,google_sub,onboarding_complete,profile,cart) VALUES(?,?,?,?,?,?,?)":
-            email, password, token, google_sub, onboarding_complete, profile, cart = params
-            r = self.http.post("/users", json={"email": email, "password": password, "token": token, "google_sub": google_sub,
-                                               "onboarding_complete": onboarding_complete, "profile": profile, "cart": cart})
+        if s == "INSERT INTO users(email,password,token,token_expires,google_sub,onboarding_complete,profile,cart) VALUES(?,?,?,?,?,?,?,?)":
+            email, password, token, token_expires, google_sub, onboarding_complete, profile, cart = params
+            r = self.http.post("/users", json={"email": email, "password": password, "token": token, "token_expires": token_expires,
+                                               "google_sub": google_sub, "onboarding_complete": onboarding_complete, "profile": profile, "cart": cart})
+            if r.status_code == 400 and "token_expires" in r.text:
+                r = self.http.post("/users", json={"email": email, "password": password, "token": token, "google_sub": google_sub,
+                                                   "onboarding_complete": onboarding_complete, "profile": profile, "cart": cart})
             if r.status_code == 409:
                 raise sqlite3.IntegrityError(r.text)
             r.raise_for_status()
@@ -258,6 +271,20 @@ class _DB:
 db = _DB()
 sha = lambda s: hashlib.sha256(s.encode()).hexdigest()
 empty = lambda: {"items": {}, "avoid": [], "max_total": None}
+_USER_LOCKS: dict[int, threading.Lock] = {}
+_LOCKS_GUARD = threading.Lock()
+
+def _user_lock(uid: int) -> threading.Lock:
+    with _LOCKS_GUARD:
+        return _USER_LOCKS.setdefault(uid, threading.Lock())
+
+class TwiggyError(ValueError):
+    """Structured error with code, plain message, and actionable next step (no stack traces)."""
+    def __init__(self, code: str, message: str, next_step: str):
+        self.code = code
+        self.message = message
+        self.next_step = next_step
+        super().__init__(f"[{code}] {message}. Next: {next_step}")
 
 def allergens(names):
     out = set()
@@ -265,7 +292,7 @@ def allergens(names):
         n = n.strip().lower()
         found = ALIASES.get(n, [n])
         if not set(found) <= ALLERGENS:  # fail closed
-            raise ValueError(f"Unknown allergen '{n}'. Use one of {sorted(ALLERGENS)}")
+            raise TwiggyError("UNKNOWN_ALLERGEN", f"Unknown allergen '{n}'", f"Use one of {sorted(ALLERGENS)}")
         out.update(found)
     return out
 
@@ -296,16 +323,19 @@ def _build_profile(p):
             "lat": p.get("lat") or sum(r["lat"] for r in local) / len(local),
             "lng": p.get("lng") or sum(r["lng"] for r in local) / len(local)}
 
-def make_user(p, email=None, password=None):
+TOKEN_TTL_SECONDS = int(os.getenv("MCP_TOKEN_TTL_SECONDS", str(30 * 86400)))
+
+def make_user(p, email=None, password=None, ttl_seconds=None):
     norm_email = ensure_email_available(email) if email else None
     profile = _build_profile(p)
     if password:
         salt = secrets.token_hex(16)
         password = salt + ":" + hashlib.scrypt(password.encode(), salt=salt.encode(), n=2**14, r=8, p=1).hex()
     token = secrets.token_urlsafe(32)
+    expires = time.time() + (TOKEN_TTL_SECONDS if ttl_seconds is None else ttl_seconds)
     with db:
-        db.execute("INSERT INTO users(email,password,token,profile,cart) VALUES(?,?,?,?,?)",
-                   (norm_email, password, sha(token), json.dumps(profile), json.dumps(empty())))
+        db.execute("INSERT INTO users(email,password,token,token_expires,profile,cart) VALUES(?,?,?,?,?,?)",
+                   (norm_email, password, sha(token), expires, json.dumps(profile), json.dumps(empty())))
     return token
 
 def _otp_email_html(otp: str, title: str = "Verify your email address", subtitle: str = "Use the 6-digit verification code below to finish creating your Twiggy Genie account.") -> str:
@@ -473,9 +503,10 @@ def verify_signup_otp(email: str, otp: str) -> str:
     with db:
         db.execute("DELETE FROM email_otps WHERE email=?", (norm_email,))
     token = secrets.token_urlsafe(32)
+    expires = time.time() + TOKEN_TTL_SECONDS
     with db:
-        db.execute("INSERT INTO users(email,password,token,profile,cart) VALUES(?,?,?,?,?)",
-                   (norm_email, data["password_hash"], sha(token), json.dumps(data["profile"]), json.dumps(empty())))
+        db.execute("INSERT INTO users(email,password,token,token_expires,profile,cart) VALUES(?,?,?,?,?,?)",
+                   (norm_email, data["password_hash"], sha(token), expires, json.dumps(data["profile"]), json.dumps(empty())))
     return token
 
 def request_password_reset_otp(email: str) -> dict:
@@ -539,13 +570,20 @@ def login(email, password):
         salt, digest = row[1].split(":")
         if secrets.compare_digest(digest, hashlib.scrypt(password.encode(), salt=salt.encode(), n=2**14, r=8, p=1).hex()):
             token = secrets.token_urlsafe(32)
-            with db: db.execute("UPDATE users SET token=? WHERE id=?", (sha(token), row[0]))
+            expires = time.time() + TOKEN_TTL_SECONDS
+            with db: db.execute("UPDATE users SET token=?,token_expires=? WHERE id=?", (sha(token), expires, row[0]))
             return token
     raise ValueError("Wrong email or password")
 
 def auth(token):
-    row = db.execute("SELECT id FROM users WHERE token=?", (sha(token),)).fetchone()
-    return row and row[0]
+    if not token:
+        return None
+    row = db.execute("SELECT id,token_expires FROM users WHERE token=?", (sha(token),)).fetchone()
+    if not row:
+        return None
+    if row[1] is not None and row[1] <= time.time():
+        return None
+    return row[0]
 
 def load(uid):
     p, c = db.execute("SELECT profile,cart FROM users WHERE id=?", (uid,)).fetchone()
@@ -589,11 +627,41 @@ def dish(p, d, origin=None):  # restaurant description is deliberately never exp
             "allergens": d["allergens"], "rating": d["rating"],
             "prep_minutes": exact_prep, "travel_minutes": travel, "eta_minutes": round(exact_prep + travel)}
 
-def search(uid, query=None, cuisine=None, max_price=None, min_rating=None, max_eta=None,
-           min_spice=None, max_spice=None, veg_only=False, avoid_allergens=None, restaurant_id=None, limit=15):
+def _search_reason(p, d, x, min_spice=None, max_spice=None):
+    parts = [f"Within ₹{p['budget']} budget" if d["price"] <= p["budget"] else f"₹{d['price']} (above ₹{p['budget']} budget)"]
+    parts.append(f"{x['rating']}★")
+    parts.append(f"{x['eta_minutes']} min ETA")
+    if min_spice is not None or max_spice is not None:
+        parts.append(f"spice {d['spice_level']}/5")
+    return " · ".join(parts)
+
+def _relax_suggestions(query=None, cuisine=None, max_price=None, min_rating=None, max_eta=None,
+                       min_spice=None, max_spice=None, veg_only=False):
+    suggestions = []
+    if max_price is not None:
+        suggestions.append(f"Raise max_price above ₹{max_price}")
+    if max_eta is not None:
+        suggestions.append(f"Increase max_eta above {max_eta} min")
+    if min_rating is not None:
+        suggestions.append(f"Lower min_rating below {min_rating}")
+    if min_spice is not None or max_spice is not None:
+        suggestions.append("Widen spice level range (min_spice / max_spice)")
+    if cuisine:
+        suggestions.append(f"Remove the '{cuisine}' cuisine filter")
+    if query:
+        suggestions.append(f"Use a shorter or different keyword instead of '{query}'")
+    if veg_only:
+        suggestions.append("Set veg_only=false if your diet allows egg or non-veg")
+    if not suggestions:
+        suggestions.append("Try searching across another cuisine or increasing your price/ETA limits")
+    return suggestions
+
+def search_detailed(uid, query=None, cuisine=None, max_price=None, min_rating=None, max_eta=None,
+                    min_spice=None, max_spice=None, veg_only=False, avoid_allergens=None, restaurant_id=None, limit=8):
     p, c = load(uid)
     avoid = set(c["avoid"]) | allergens(avoid_allergens)
     out = []
+    target_spice = ((min_spice + max_spice) / 2.0) if (min_spice is not None and max_spice is not None) else (min_spice if min_spice is not None else max_spice)
     for d in D.values():
         r = R[d["restaurant_id"]]
         if problem(p, d, avoid): continue
@@ -607,8 +675,26 @@ def search(uid, query=None, cuisine=None, max_price=None, min_rating=None, max_e
             or (min_spice is not None and d["spice_level"] < min_spice)
             or (max_spice is not None and d["spice_level"] > max_spice)
             or (veg_only and d["veg_type"] != "veg")): continue
+        x["reason"] = _search_reason(p, d, x, min_spice, max_spice)
+        x["_budget_miss"] = 0 if d["price"] <= p["budget"] else 1
+        x["_spice_dist"] = abs(d["spice_level"] - target_spice) if target_spice is not None else 0
         out.append(x)
-    return sorted(out, key=lambda x: (-x["rating"], x["eta_minutes"]))[:limit]
+    out.sort(key=lambda x: (x["_budget_miss"], x["_spice_dist"], -x["rating"], x["eta_minutes"], x["price"]))
+    trimmed = []
+    for x in out[:limit]:
+        x.pop("_budget_miss", None)
+        x.pop("_spice_dist", None)
+        trimmed.append(x)
+    relax = [] if trimmed or restaurant_id else _relax_suggestions(
+        query=query, cuisine=cuisine, max_price=max_price, min_rating=min_rating,
+        max_eta=max_eta, min_spice=min_spice, max_spice=max_spice, veg_only=veg_only,
+    )
+    return {"dishes": trimmed, "relax_suggestions": relax}
+
+def search(uid, query=None, cuisine=None, max_price=None, min_rating=None, max_eta=None,
+           min_spice=None, max_spice=None, veg_only=False, avoid_allergens=None, restaurant_id=None, limit=8):
+    return search_detailed(uid, query, cuisine, max_price, min_rating, max_eta,
+                           min_spice, max_spice, veg_only, avoid_allergens, restaurant_id, limit)["dishes"]
 
 def view(uid):
     p, c = load(uid)
@@ -620,13 +706,25 @@ def view(uid):
 def save(uid, cart):
     with db: db.execute("UPDATE users SET cart=? WHERE id=?", (json.dumps(cart), uid))
 
+def clear_confirmations(uid):
+    with db: db.execute("DELETE FROM confirmations WHERE user_id=?", (uid,))
+
 def check(p, c):
-    if not c["items"]: raise ValueError("Cart is empty")
+    if not c["items"]:
+        raise TwiggyError("EMPTY_CART", "Cart is empty", "Search for dishes and add one with add_to_cart")
     for i in c["items"]:
-        if why := problem(p, D[i], c["avoid"]): raise ValueError(f"{D[i]['name']}: {why}")
+        if why := problem(p, D[i], c["avoid"]):
+            code = ("ALLERGEN_BLOCKED" if "allergen" in why else
+                    "DIET_VIOLATION" if "diet" in why else
+                    "RESTAURANT_CLOSED" if "closed" in why else
+                    "CITY_MISMATCH")
+            next_step = ("Search for open restaurants" if code == "RESTAURANT_CLOSED"
+                         else "Search for safe dishes matching your profile")
+            raise TwiggyError(code, f"{D[i]['name']}: {why}", next_step)
     total = sum(D[i]["price"] * q for i, q in c["items"].items())
     if c["max_total"] is not None and total > c["max_total"]:
-        raise ValueError(f"Total ₹{total} exceeds the ₹{c['max_total']} limit for this order")
+        raise TwiggyError("BUDGET_EXCEEDED", f"Total ₹{total} exceeds the ₹{c['max_total']} limit for this order",
+                          "Remove an item, lower quantity, or raise max_total")
     return total
 
 def add(uid, dish_id, quantity=1, replace=False, avoid_allergens=None, max_total=None):
@@ -635,18 +733,21 @@ def add(uid, dish_id, quantity=1, replace=False, avoid_allergens=None, max_total
     c["avoid"] = sorted(set(c["avoid"]) | allergens(avoid_allergens))
     if max_total is not None:
         if isinstance(max_total, bool) or int(max_total) <= 0:
-            raise ValueError("max_total must be a positive amount in rupees")
+            raise TwiggyError("INVALID_MAX_TOTAL", "max_total must be a positive amount in rupees", "Pass a positive integer for max_total")
         c["max_total"] = int(max_total)
-    if dish_id not in D: raise ValueError(f"Unknown dish '{dish_id}'")
+    if dish_id not in D:
+        raise TwiggyError("UNKNOWN_DISH", f"Unknown dish '{dish_id}'", "Search for dishes with search_restaurants or get_menu")
     if isinstance(quantity, bool) or not isinstance(quantity, int) or not 0 <= quantity <= 50:
-        raise ValueError("quantity must be an integer from 0 to 50")
+        raise TwiggyError("INVALID_QUANTITY", "quantity must be an integer from 0 to 50", "Pass a whole number between 0 and 50")
     if quantity == 0: c["items"].pop(dish_id, None)
     else:
         if any(D[i]["restaurant_id"] != D[dish_id]["restaurant_id"] for i in c["items"]):
-            raise ValueError("Cart has another restaurant's dishes. Ask the user, then use replace=true")
+            raise TwiggyError("MULTIPLE_RESTAURANTS", "Cart has another restaurant's dishes",
+                              "Ask the user, then use replace=true to switch restaurants")
         c["items"][dish_id] = quantity
     if c["items"]: check(p, c)
     save(uid, c)
+    clear_confirmations(uid)
     return view(uid)
 
 def confirmation(uid, snapshot):
@@ -659,33 +760,54 @@ def confirmation(uid, snapshot):
 def preview(uid):
     p, c = load(uid)
     total = check(p, c)
-    return {**view(uid), "confirmation_id": confirmation(uid, {"items": c["items"], "total": total, "second": False}),
-            "needs_second_confirmation": total > 2000}
+    v = view(uid)
+    exp_ts = time.time() + 300
+    cid = confirmation(uid, {"items": c["items"], "total": total, "second": False})
+    budget_warning = (
+        f"Total ₹{total} exceeds your ₹{p['budget']} budget by ₹{total - p['budget']}"
+        if v["over_budget"] else None
+    )
+    return {
+        **v,
+        "confirmation_id": cid,
+        "needs_second_confirmation": total > 2000,
+        "subtotal": total,
+        "delivery_fee": 0,
+        "platform_fee": 0,
+        "delivery_address": p.get("address") or f"{p['city']} centre",
+        "expires_at": datetime.fromtimestamp(exp_ts, timezone(timedelta(hours=5, minutes=30))).isoformat(),
+        "expires_in_seconds": 300,
+        "budget_warning": budget_warning,
+    }
 
 def place(uid, confirmation_id):
     if not confirmation_id or not str(confirmation_id).strip():
-        raise ValueError("confirmation_id is required. Call preview_order first")
-    row = db.execute("SELECT snapshot FROM confirmations WHERE id=? AND user_id=? AND expires>?",
-                     (confirmation_id, uid, time.time())).fetchone()
-    if not row: raise ValueError("Invalid or expired confirmation id. Call preview_order again")
-    snap = json.loads(row[0])
-    p, c = load(uid)
-    total = check(p, c)
-    if snap["items"] != c["items"] or snap["total"] != total: raise ValueError("Cart changed. Call preview_order again")
-    if total > 2000 and not snap["second"]:
-        new = confirmation(uid, {**snap, "second": True})
-        return {"status": "SECOND_CONFIRMATION_REQUIRED", "total": total, "confirmation_id": new,
-                "message": f"Order is ₹{total}, above ₹2,000. Ask the user again; only after a new yes, call place_order with this id."}
-    oid = "O" + secrets.token_hex(6)
-    with db:
-        db.execute("DELETE FROM confirmations WHERE id=?", (confirmation_id,))
-        db.execute("INSERT INTO orders(id,user_id,body,placed) VALUES(?,?,?,?)", (oid, uid, json.dumps(view(uid)), time.time()))
-    save(uid, empty())
-    return {"status": "PLACED", "order_id": oid, "total": total, "message": "Order placed"}
+        raise TwiggyError("CONFIRMATION_REQUIRED", "confirmation_id is required", "Call preview_order first")
+    with _user_lock(uid):
+        row = db.execute("SELECT snapshot FROM confirmations WHERE id=? AND user_id=? AND expires>?",
+                         (confirmation_id, uid, time.time())).fetchone()
+        if not row:
+            raise TwiggyError("INVALID_CONFIRMATION", "Invalid or expired confirmation id", "Call preview_order again")
+        snap = json.loads(row[0])
+        p, c = load(uid)
+        total = check(p, c)
+        if snap["items"] != c["items"] or snap["total"] != total:
+            raise TwiggyError("CART_CHANGED", "Cart changed after preview", "Call preview_order again")
+        if total > 2000 and not snap["second"]:
+            new = confirmation(uid, {**snap, "second": True})
+            return {"status": "SECOND_CONFIRMATION_REQUIRED", "total": total, "confirmation_id": new,
+                    "message": f"Order is ₹{total}, above ₹2,000. Ask the user again; only after a new yes, call place_order with this id."}
+        oid = "O" + secrets.token_hex(6)
+        with db:
+            db.execute("DELETE FROM confirmations WHERE id=?", (confirmation_id,))
+            db.execute("INSERT INTO orders(id,user_id,body,placed) VALUES(?,?,?,?)", (oid, uid, json.dumps(view(uid)), time.time()))
+        save(uid, empty())
+        return {"status": "PLACED", "order_id": oid, "total": total, "message": "Order placed"}
 
 def track(uid, order_id):
     row = db.execute("SELECT placed,cancelled,body FROM orders WHERE id=? AND user_id=?", (order_id, uid)).fetchone()
-    if not row: raise ValueError("Order not found")
+    if not row:
+        raise TwiggyError("ORDER_NOT_FOUND", "Order not found", "Check the order_id or place a new order")
     age = time.time() - row[0]  # simulator: status derives from elapsed time, survives restarts
     status = "CANCELLED" if row[1] else next(s for t, s in [(90, "DELIVERED"), (60, "OUT_FOR_DELIVERY"),
               (30, "PREPARING"), (15, "ACCEPTED"), (0, "PLACED")] if age >= t)
@@ -693,8 +815,11 @@ def track(uid, order_id):
 
 def cancel(uid, order_id):
     st = track(uid, order_id)["status"]
-    if st == "CANCELLED": raise ValueError("Order is already cancelled")
-    if st not in ("PLACED", "ACCEPTED"): raise ValueError(f"Too late to cancel (order is already {st})")
+    if st == "CANCELLED":
+        raise TwiggyError("ALREADY_CANCELLED", "Order is already cancelled", "Place a new order if needed")
+    if st not in ("PLACED", "ACCEPTED"):
+        raise TwiggyError("CANCELLATION_NOT_ALLOWED", f"Too late to cancel (order is already {st})",
+                          "Cancellation is only allowed while PLACED or ACCEPTED; use track_order for delivery updates")
     with db: db.execute("UPDATE orders SET cancelled=1 WHERE id=?", (order_id,))
     return track(uid, order_id)
 
@@ -786,19 +911,21 @@ def find_or_create_google_user(sub, email):
         "lng": sum(r["lng"] for r in local) / len(local),
     }
     token = secrets.token_urlsafe(32)
+    expires = time.time() + TOKEN_TTL_SECONDS
     with db:
         db.execute(
-            "INSERT INTO users(email,password,token,google_sub,onboarding_complete,profile,cart) VALUES(?,?,?,?,?,?,?)",
-            (email, None, sha(token), sub, 0, json.dumps(default_profile), json.dumps(empty())),
+            "INSERT INTO users(email,password,token,token_expires,google_sub,onboarding_complete,profile,cart) VALUES(?,?,?,?,?,?,?,?)",
+            (email, None, sha(token), expires, sub, 0, json.dumps(default_profile), json.dumps(empty())),
         )
     uid = db.execute("SELECT id,onboarding_complete FROM users WHERE google_sub=?", (sub,)).fetchone()[0]
     return uid, True
 
-def rotate_mcp_token(uid):
+def rotate_mcp_token(uid, ttl_seconds=None):
     """Issue a fresh MCP bearer token for a user."""
     token = secrets.token_urlsafe(32)
+    expires = time.time() + (TOKEN_TTL_SECONDS if ttl_seconds is None else ttl_seconds)
     with db:
-        db.execute("UPDATE users SET token=? WHERE id=?", (sha(token), uid))
+        db.execute("UPDATE users SET token=?,token_expires=? WHERE id=?", (sha(token), expires, uid))
     return token
 
 def update_profile(uid, updates):
@@ -988,14 +1115,26 @@ def list_orders(uid):
 
 def get_preferences(uid):
     orders = [o for o in list_orders(uid) if o["status"] != "CANCELLED"]
-    if not orders: return {"order_count": 0, "favorite_restaurants": [], "favorite_dishes": []}
+    if not orders:
+        return {"order_count": 0, "favorite_restaurants": [], "favorite_dishes": [], "usual_order": []}
+    p, c = load(uid)
     rest_counts, dish_counts = {}, {}
+    safe_dishes = {}
     for o in orders:
         for it in o.get("items", []):
-            rname = it.get("restaurant")
-            dname = it.get("name")
-            if rname: rest_counts[rname] = rest_counts.get(rname, 0) + 1
-            if dname: dish_counts[dname] = dish_counts.get(dname, 0) + it.get("quantity", 1)
+            did = it.get("dish_id")
+            if not did or did not in D:
+                continue
+            # Recheck current availability (open hours/city), diet, and allergens before suggesting
+            if problem(p, D[did], c["avoid"]):
+                continue
+            rname = R[D[did]["restaurant_id"]]["name"]
+            dname = D[did]["name"]
+            rest_counts[rname] = rest_counts.get(rname, 0) + 1
+            dish_counts[dname] = dish_counts.get(dname, 0) + it.get("quantity", 1)
+            safe_dishes[did] = {"dish_id": did, "name": dname, "restaurant": rname, "price": D[did]["price"],
+                                "count": safe_dishes.get(did, {}).get("count", 0) + 1}
     fav_r = [k for k, _ in sorted(rest_counts.items(), key=lambda kv: -kv[1])[:3]]
     fav_d = [k for k, _ in sorted(dish_counts.items(), key=lambda kv: -kv[1])[:5]]
-    return {"order_count": len(orders), "favorite_restaurants": fav_r, "favorite_dishes": fav_d}
+    usual = sorted(safe_dishes.values(), key=lambda x: -x["count"])[:3]
+    return {"order_count": len(orders), "favorite_restaurants": fav_r, "favorite_dishes": fav_d, "usual_order": usual}

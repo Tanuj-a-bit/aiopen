@@ -5,6 +5,7 @@ CREATE TABLE IF NOT EXISTS public.users (
   email TEXT UNIQUE,
   password TEXT,
   token TEXT UNIQUE,
+  token_expires DOUBLE PRECISION,
   google_sub TEXT UNIQUE,
   onboarding_complete INTEGER NOT NULL DEFAULT 1,
   profile TEXT NOT NULL,
@@ -55,6 +56,7 @@ CREATE INDEX IF NOT EXISTS idx_orders_user_id ON public.orders(user_id);
 -- If upgrading an existing users table:
 ALTER TABLE public.users ADD COLUMN IF NOT EXISTS google_sub TEXT UNIQUE;
 ALTER TABLE public.users ADD COLUMN IF NOT EXISTS onboarding_complete INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS token_expires DOUBLE PRECISION;
 
 -- Keep Row Level Security enabled; backend uses SUPABASE_SECRET_KEY (service role).
 ALTER TABLE public.users ENABLE ROW LEVEL SECURITY;
