@@ -1,10 +1,10 @@
 """Genie: LangGraph streaming tool-calling ordering agent backed by Twiggy's MCP tools."""
-import json, os, re, time
+import json, logging, os, re, time
 from datetime import datetime, timedelta, timezone
 from typing import Any, AsyncIterator, TypedDict
 import httpx
 from langgraph.graph import END, StateGraph
-from openai import AsyncOpenAI
+from openai import APIError, AsyncOpenAI, RateLimitError
 import choices
 import core
 
@@ -133,15 +133,22 @@ def resolve_llm_config(overrides: dict | None = None) -> tuple[str | None, str |
         return ov["api_key"], ov.get("base_url") or None, ov.get("model") or "gemini-3.5-flash-lite"
     if os.getenv("LLM_API_KEY"):
         return os.getenv("LLM_API_KEY"), os.getenv("LLM_BASE_URL") or None, os.getenv("LLM_MODEL", "gpt-4o-mini")
-    if key := (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")):
-        return key, "https://generativelanguage.googleapis.com/v1beta/openai/", os.getenv("LLM_MODEL", "gemini-3.5-flash-lite")
     if key := os.getenv("GROQ_API_KEY"):
         return key, "https://api.groq.com/openai/v1", os.getenv("LLM_MODEL", "openai/gpt-oss-120b")
+    if key := (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")):
+        return key, "https://generativelanguage.googleapis.com/v1beta/openai/", os.getenv("LLM_MODEL", "gemini-3.5-flash-lite")
     if key := os.getenv("OPENROUTER_API_KEY"):
         return key, "https://openrouter.ai/api/v1", os.getenv("LLM_MODEL", "google/gemini-2.5-flash")
     if key := os.getenv("OPENAI_API_KEY"):
         return key, None, os.getenv("LLM_MODEL", "gpt-4o-mini")
     return None, None, "none"
+
+def fallback_llm_configs(primary_key: str) -> list[tuple[str, str | None, str]]:
+    """Same model on another provider, so replies stay consistent when Groq is unavailable."""
+    key = os.getenv("OPENROUTER_API_KEY")
+    if not key or key == primary_key:
+        return []
+    return [(key, "https://openrouter.ai/api/v1", "openai/gpt-oss-120b")]
 
 YES = re.compile(r"\s*((yes|yeah|yep|yup|sure|ok|okay|confirm|confirmed|haan|ha|ji)\b[\s,.!]*)*"
                  r"(yes|yeah|yep|yup|sure|ok|okay|confirm|confirmed|haan|go ahead|place (it|the order|order)|order (it|kar do))"
@@ -440,20 +447,33 @@ class AgentState(TypedDict):
     completion_tokens: int
 
 
-def build_agent_graph(client: AsyncOpenAI, model: str, exe: Any, uid: int, max_steps: int):
+def build_agent_graph(client: AsyncOpenAI, model: str, exe: Any, uid: int, max_steps: int,
+                      fallbacks: list[tuple[AsyncOpenAI, str]] | None = None):
     """Build a LangGraph StateGraph orchestrating LLM reasoning and guarded MCP tool calls."""
 
     async def model_node(state: AgentState) -> AgentState:
-        stream = await client.chat.completions.create(
-            model=model,
-            messages=state["convo"],
-            tools=TOOLS,
-            tool_choice="auto",
-            temperature=0.2,
-            stream=True,
-            stream_options={"include_usage": True},
-            **({"reasoning_effort": "minimal"} if "gemini" in model else {}),
-        )
+        providers = [(client, model), *(fallbacks or [])]
+        for n, (llm, name) in enumerate(providers):
+            messages = state["convo"]
+            if "gemini" not in name:  # other providers reject Gemini's extra field
+                messages = [{**m, "tool_calls": [{k: v for k, v in t.items() if k != "extra_content"}
+                             for t in m["tool_calls"]]} if m.get("tool_calls") else m for m in messages]
+            try:
+                stream = await llm.chat.completions.create(
+                    model=name,
+                    messages=messages,
+                    tools=TOOLS,
+                    tool_choice="auto",
+                    temperature=0.2,
+                    stream=True,
+                    stream_options={"include_usage": True},
+                    **({"reasoning_effort": "minimal"} if "gemini" in name else {}),
+                )
+                break
+            except APIError as e:
+                if n == len(providers) - 1:
+                    raise
+                logging.warning("LLM %s failed (%s), trying the next provider", name, type(e).__name__)
         assistant_text = ""
         tool_calls_acc: dict[int, dict[str, Any]] = {}
         events: list[dict[str, Any]] = []
@@ -668,10 +688,13 @@ async def stream_chat(
         yield {"type": "done", "tool_calls": 0, "latency_ms": round((time.time() - t0) * 1000), "model": "none"}
         return
 
-    client = AsyncOpenAI(api_key=api_key, base_url=base_url, max_retries=5)
+    client = AsyncOpenAI(api_key=api_key, base_url=base_url, max_retries=1)
+    # A key typed in the browser is never swapped for a server key
+    fallbacks = [] if (llm_overrides or {}).get("api_key") else [
+        (AsyncOpenAI(api_key=k, base_url=u, max_retries=1), m) for k, u, m in fallback_llm_configs(api_key)]
     t0 = time.time()
 
-    graph = build_agent_graph(client, model, exe, uid, max_steps)
+    graph = build_agent_graph(client, model, exe, uid, max_steps, fallbacks)
     initial_state: AgentState = {
         "convo": [{"role": "system", "content": build_system_prompt(uid)}, *messages],
         "pending_tool_calls": [],
@@ -689,17 +712,25 @@ async def stream_chat(
 
     final_state = initial_state
     found, changed, reply = [], False, ""
-    async for update in graph.astream(initial_state, stream_mode="updates"):
-        for node_state in update.values():
-            final_state = node_state
-            for ev in node_state.get("events", []):
-                if ev["type"] == "token":
-                    reply += ev["text"]
-                if ev["type"] == "cart":
-                    changed = True
-                if ev.get("name") in ("search_restaurants", "get_menu") and ev["type"] == "tool_result" and not ev["error"]:
-                    found = found + ev["result"]["dishes"]
-                yield ev
+    try:
+        async for update in graph.astream(initial_state, stream_mode="updates"):
+            for node_state in update.values():
+                final_state = node_state
+                for ev in node_state.get("events", []):
+                    if ev["type"] == "token":
+                        reply += ev["text"]
+                    if ev["type"] == "cart":
+                        changed = True
+                    if ev.get("name") in ("search_restaurants", "get_menu") and ev["type"] == "tool_result" and not ev["error"]:
+                        found = found + ev["result"]["dishes"]
+                    yield ev
+    except APIError as e:
+        logging.warning("LLM request failed: %s", e)
+        text = ("The AI service has hit its usage limit. Please try again later."
+                if isinstance(e, RateLimitError) else "I couldn't reach the AI service. Please try again.")
+        if changed:
+            text += " Your cart was already updated, so check it before retrying."
+        yield {"type": "token", "text": ("\n\n" if reply else "") + text}
 
     if found and not changed:
         yield {"type": "choices", "options": choices.from_search(uid, found, reply)}
