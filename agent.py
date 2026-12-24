@@ -5,6 +5,7 @@ from typing import Any, AsyncIterator, TypedDict
 import httpx
 from langgraph.graph import END, StateGraph
 from openai import AsyncOpenAI
+import choices
 import core
 
 TOOLS = [
@@ -249,13 +250,18 @@ def extract_stated_limits(messages: list[dict[str, Any]]) -> tuple[list[str], in
         if raw:
             found_allergens.update(core.allergens([raw]))
     max_total = None
+    asked = ""
     for msg in messages:
         text = str(msg.get("content", ""))
+        if msg.get("role") == "assistant":
+            asked = text.lower()
+        if msg.get("role") == "user" and (choices.LIFT.search(text) or ("budget" in asked and choices.FINE.search(text))):
+            max_total = None
         if msg.get("role") != "user" or _ADD_DISH.search(text):  # "one more dish under 300" prices that dish
             continue
         for m in _MAX_TOTAL_RE.finditer(text):
             val = int(m.group(1) or m.group(2))
-            max_total = val if max_total is None else min(max_total, val)
+            max_total = val
     return sorted(found_allergens), max_total
 
 def dish_price_limit(last_user: str) -> int | None:
@@ -319,6 +325,8 @@ def build_system_prompt(uid: int) -> str:
         "Only call place_order AFTER the user explicitly says yes in a following message. On that yes, call place_order directly and do NOT call preview_order again.\n"
         "6. Above ₹2,000: If place_order returns SECOND_CONFIRMATION_REQUIRED, tell the user the total is above ₹2,000 "
         "and wait for a second explicit 'yes' before calling place_order with the new confirmation_id.\n"
+        "9. If the user names a restaurant or a dish type without an exact dish, search and show up to 3 options; "
+        "do not ask which dish. If the user says keep, do not offer the replacement again.\n"
         "8. Speed: Search once using all filters together, then act on those results. Do not call get_menu or "
         "view_cart when you already have what you need.\n"
         "7. Style: Be concise, friendly, and support Hinglish naturally if the user writes in Hinglish."
@@ -627,8 +635,35 @@ async def stream_chat(
         yield {"type": "done", "tool_calls": 1, "latency_ms": round((time.time() - t0) * 1000), "model": "none", "mcp_connected": bool(getattr(exe, "mcp_connected", mcp_connected))}
         return
 
-    client = AsyncOpenAI(api_key=api_key, base_url=base_url, max_retries=5)
     stated_allergens, stated_max = extract_stated_limits(messages)
+    if stated_max is None:
+        core.lift_limit(uid)  # the cart remembers the old limit otherwise
+
+    # "make it 5" and "keep" are unambiguous with a cart: answer in code
+    qty, keep = choices.QTY.fullmatch(last_user.strip()), choices.KEEP.fullmatch(last_user.strip())
+    items = core.load(uid)[1]["items"]
+    if items and (keep or (qty and 0 < int(qty.group(1)) <= 50)):
+        t0, buttons = time.time(), []
+        try:
+            over = qty and choices.over_budget(uid, int(qty.group(1)), stated_max)
+            if over:
+                text, buttons = over
+            else:
+                if qty:
+                    await exe.call("add_to_cart", {"dish_id": list(items)[-1], "quantity": int(qty.group(1))})
+                v = await exe.call("preview_order", {})
+                lines = ", ".join(f"{i['quantity']} × {i['name']}" for i in v["items"])
+                text = f"Your cart: {lines}. Total ₹{v['total']}. Reply yes to order."
+                buttons = [choices.opt("Yes, place order", "yes")]
+                yield {"type": "cart", "cart": v}
+        except Exception as e:
+            text = f"I couldn't update the cart: {e}"
+        yield {"type": "token", "text": text}
+        yield {"type": "choices", "options": buttons}
+        yield {"type": "done", "tool_calls": 0, "latency_ms": round((time.time() - t0) * 1000), "model": "none"}
+        return
+
+    client = AsyncOpenAI(api_key=api_key, base_url=base_url, max_retries=5)
     t0 = time.time()
 
     graph = build_agent_graph(client, model, exe, uid, max_steps)
@@ -648,11 +683,19 @@ async def stream_chat(
     }
 
     final_state = initial_state
+    found, changed = [], False
     async for update in graph.astream(initial_state, stream_mode="updates"):
         for node_state in update.values():
             final_state = node_state
             for ev in node_state.get("events", []):
+                if ev["type"] == "cart":
+                    changed = True
+                if ev.get("name") in ("search_restaurants", "get_menu") and ev["type"] == "tool_result" and not ev["error"]:
+                    found = ev["result"]["dishes"] or found
                 yield ev
+
+    if found and not changed:
+        yield {"type": "choices", "options": choices.from_search(uid, found)}
 
     yield {
         "type": "done",

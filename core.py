@@ -660,6 +660,7 @@ def _relax_suggestions(query=None, cuisine=None, max_price=None, min_rating=None
 def search_detailed(uid, query=None, cuisine=None, max_price=None, min_rating=None, max_eta=None,
                     min_spice=None, max_spice=None, veg_only=False, avoid_allergens=None, restaurant_id=None, limit=8, exclude_names=None):
     p, c = load(uid)
+    query = query and query.lower().replace("biriyani", "biryani")
     excluded = {base_name(n) for n in exclude_names or []}
     avoid = set(c["avoid"]) | allergens(avoid_allergens)
     out = []
@@ -701,6 +702,13 @@ def search(uid, query=None, cuisine=None, max_price=None, min_rating=None, max_e
 def base_name(name):
     """'Dabeli (Large)' and 'Dabeli (Regular)' are the same dish to a person."""
     return re.sub(r"\s*\(.*?\)", "", name).strip().lower()
+
+def lift_limit(uid):
+    c = load(uid)[1]
+    if c["max_total"] is not None:
+        c["max_total"] = None
+        save(uid, c)
+        clear_confirmations(uid)
 
 def view(uid):
     p, c = load(uid)

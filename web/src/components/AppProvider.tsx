@@ -15,6 +15,7 @@ export interface ChatMessage {
   role: "user" | "assistant";
   text: string;
   tools?: ToolTrace[];
+  choices?: { label: string; send: string }[];
 }
 
 export interface Coords {

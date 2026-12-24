@@ -178,6 +178,8 @@ export function GenieWidget() {
               copy[copy.length - 1] = { ...copy[copy.length - 1], text: fullText };
               return copy;
             });
+          } else if (ev.type === "choices") {
+            setMessages((prev) => [...prev.slice(0, -1), { ...prev[prev.length - 1], choices: ev.options }]);
           } else if (ev.type === "tool_call") {
             setMessages((prev) => {
               const copy = [...prev];
@@ -337,7 +339,9 @@ export function GenieWidget() {
               <div key={i} className={`flex flex-col ${m.role === "user" ? "items-end" : "items-start"}`}>
                 {m.tools && m.tools.length > 0 && (
                   <div className="mb-2 w-full max-w-[92%]">
-                    <div className="flex flex-wrap gap-1.5">
+                    <details>
+                    <summary className="cursor-pointer text-[11px] text-muted">How I found this</summary>
+                    <div className="mt-1.5 flex flex-wrap gap-1.5">
                       {m.tools.map((t, ti) => {
                         const key = `${i}-${t.id || ti}`;
                         const isOpen = expandedTool === key;
@@ -365,6 +369,7 @@ export function GenieWidget() {
                         );
                       })}
                     </div>
+                    </details>
                     {m.tools.map((t, ti) => {
                       const key = `${i}-${t.id || ti}`;
                       if (expandedTool !== key) return null;
@@ -397,6 +402,20 @@ export function GenieWidget() {
                     ""
                   )}
                 </div>
+                {i === messages.length - 1 && !sending && m.choices && m.choices.length > 0 && (
+                  <div className="mt-2 flex w-full max-w-[88%] flex-col gap-1.5">
+                    {m.choices.map((c) => (
+                      <button
+                        key={c.label}
+                        type="button"
+                        onClick={() => sendMessage(c.send)}
+                        className="min-h-[44px] rounded-xl border border-brand/40 bg-white px-3 py-2 text-left text-[13px] font-semibold text-brand hover:bg-brand-soft"
+                      >
+                        {c.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
             ))}
             <div ref={endRef} />
@@ -451,6 +470,28 @@ export function GenieWidget() {
                 </Link>
               </div>
 
+              {cart.items.length === 1 && (
+                <div className="mt-2 flex items-center gap-3 text-sm font-bold text-ink">
+                  <span className="text-xs font-medium text-muted">Quantity</span>
+                  {[-1, 1].map((step) => {
+                    const next = (cart.items[0].quantity || 1) + step;
+                    return (
+                      <button
+                        key={step}
+                        type="button"
+                        aria-label={step > 0 ? "Add one" : "Remove one"}
+                        disabled={sending || next < 1}
+                        onClick={() => sendMessage(`make it ${next}`)}
+                        className={`h-9 w-9 rounded-full border border-zinc-200 disabled:opacity-40 ${step > 0 ? "order-3" : "order-1"}`}
+                      >
+                        {step > 0 ? "+" : "−"}
+                      </button>
+                    );
+                  })}
+                  <span className="order-2">{cart.items[0].quantity || 1}</span>
+                </div>
+              )}
+
               <div className="mt-2.5 flex items-center gap-2">
                 <button
                   onClick={() => sendMessage("yes")}
@@ -464,14 +505,14 @@ export function GenieWidget() {
                   disabled={sending || rejecting}
                   className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-bold text-red-700 transition hover:bg-red-100 disabled:opacity-50"
                 >
-                  <XCircle className="h-3.5 w-3.5" /> Reject
+                  <XCircle className="h-3.5 w-3.5" /> Clear cart
                 </button>
               </div>
             </div>
           )}
 
           {/* Quick prompts */}
-          <div className="no-scrollbar flex gap-1.5 overflow-x-auto border-t border-zinc-200/70 bg-white px-3 py-2">
+          <div className={`no-scrollbar ${messages.length > 1 ? "hidden" : "flex"} gap-1.5 overflow-x-auto border-t border-zinc-200/70 bg-white px-3 py-2`}>
             {[
               "Spicy veg under ₹300",
               "Light dinner under ₹350",
