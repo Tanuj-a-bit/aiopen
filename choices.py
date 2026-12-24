@@ -43,3 +43,41 @@ def from_search(uid, dishes, reply=""):
     if out and items:
         out.append(opt("Keep my cart", "keep my cart"))
     return out
+
+# ---- Cuisine buttons: only ones that return dishes for this user right now ----
+NOT_CARRIED = ("italian", "mexican", "thai", "japanese", "continental", "korean")
+
+def cuisines():
+    return sorted({r["cuisine"] for r in core.R.values()})
+
+def open_cuisines(uid, max_price=None, avoid=()):
+    """Checked with the same search a tap runs, so a button never leads to nothing."""
+    return [c for c in cuisines()
+            if core.search(uid, cuisine=c, max_price=max_price, avoid_allergens=list(avoid), limit=1)]
+
+def cuisine_buttons(uid, max_price=None, avoid=()):
+    return [opt(c, c) for c in open_cuisines(uid, max_price, avoid)]
+
+def asked_cuisine(text):
+    """The cuisine, if the whole message is just a cuisine (a button tap or one typed word)."""
+    names = "|".join(map(re.escape, [c.lower() for c in cuisines()] + list(NOT_CARRIED)))
+    m = re.fullmatch(rf"({names})( food)?(,? no (budget )?limit)?[\s.!]*", text.strip(), re.I)
+    return m and m.group(1).lower()
+
+def cuisine_reply(uid, asked, max_price, avoid):
+    """(text, buttons) for a cuisine request, without calling the model."""
+    name = next((c for c in cuisines() if c.lower() == asked), None)
+    if name:
+        hits = core.search(uid, cuisine=name, max_price=max_price, avoid_allergens=list(avoid), limit=20)
+        found = list({core.base_name(d["name"]): d for d in reversed(hits)}.values())[::-1][:3]  # best of each dish
+        if found:
+            text = f"{name} options open now: " + ", ".join(d["name"] for d in found) + "."
+            return text, from_search(uid, found, text.lower())
+        if max_price is not None and core.search(uid, cuisine=name, avoid_allergens=list(avoid), limit=1):
+            return (f"No {name} dishes within ₹{max_price} right now.",
+                    [opt(f"Show {name} without a limit", f"{name}, no limit")] + cuisine_buttons(uid, max_price, avoid))
+        text = f"Nothing from {name} is available for you right now."
+    else:
+        text = f"Twiggy doesn't have {asked.title()} food."
+    buttons = cuisine_buttons(uid, max_price, avoid)
+    return text + (" These have dishes now:" if buttons else " No other cuisine has dishes right now either."), buttons

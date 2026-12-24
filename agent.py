@@ -309,6 +309,9 @@ def build_system_prompt(uid: int) -> str:
         f"User profile: city={p['city']}, diet={p['diet']}, allergens={p['allergens']}, "
         f"default_budget=₹{p['budget']}, address={p.get('address') or 'city centre'}.\n"
         f"Current time: {time_context()}.{mem}\n\n"
+        f"Cuisines with dishes for this user right now: {', '.join(choices.open_cuisines(uid)) or 'none'}. "
+        "Never suggest any other cuisine. default_budget is only a preference: never pass it as max_price or max_total "
+        "unless the user states a limit.\n\n"
         "Rules:\n"
         "1. Ask vs Browse vs Act:\n"
         "   - ASK ONE concise clarifying question (do not add to cart) ONLY when the request is genuinely vague or missing context "
@@ -552,6 +555,9 @@ def build_agent_graph(client: AsyncOpenAI, model: str, exe: Any, uid: int, max_s
                     pending_cid = None  # one attempt per user reply
                 else:
                     args = apply_stated_limits(name, args, state["stated_allergens"], state["stated_max"])
+                if state["stated_max"] is None:  # the profile default only ranks results, it never hides them
+                    default = core.get_profile(uid)["budget"]
+                    args = {k: v for k, v in args.items() if not (k in ("max_price", "max_total") and v == default)}
                 plan = state["plan"]
                 if name == "search_restaurants" and core.SWEET_WORDS & set(re.findall(r"[a-z]+", state["last_user"].lower())):
                     args["query"] = "sweet"
@@ -664,6 +670,15 @@ async def stream_chat(
     if stated_max is None:
         core.lift_limit(uid)  # the cart remembers the old limit otherwise
 
+    # A cuisine tap needs no model call, so it also works when the AI is rate limited
+    if asked_for := choices.asked_cuisine(last_user):
+        t0 = time.time()
+        text, buttons = choices.cuisine_reply(uid, asked_for, stated_max, stated_allergens)
+        yield {"type": "token", "text": text}
+        yield {"type": "choices", "options": buttons}
+        yield {"type": "done", "tool_calls": 0, "latency_ms": round((time.time() - t0) * 1000), "model": "none"}
+        return
+
     # "make it 5" and "keep" are unambiguous with a cart: answer in code
     qty, keep = choices.QTY.fullmatch(last_user.strip()), choices.KEEP.fullmatch(last_user.strip())
     items = core.load(uid)[1]["items"]
@@ -688,10 +703,11 @@ async def stream_chat(
         yield {"type": "done", "tool_calls": 0, "latency_ms": round((time.time() - t0) * 1000), "model": "none"}
         return
 
-    client = AsyncOpenAI(api_key=api_key, base_url=base_url, max_retries=1)
-    # A key typed in the browser is never swapped for a server key
+        # A key typed in the browser is never swapped for a server key
     fallbacks = [] if (llm_overrides or {}).get("api_key") else [
-        (AsyncOpenAI(api_key=k, base_url=u, max_retries=1), m) for k, u, m in fallback_llm_configs(api_key)]
+        (AsyncOpenAI(api_key=k, base_url=u, max_retries=3), m) for k, u, m in fallback_llm_configs(api_key)]
+    # Switch providers quickly if there is a backup; otherwise wait and retry before giving up
+    client = AsyncOpenAI(api_key=api_key, base_url=base_url, max_retries=1 if fallbacks else 3)
     t0 = time.time()
 
     graph = build_agent_graph(client, model, exe, uid, max_steps, fallbacks)
@@ -712,6 +728,7 @@ async def stream_chat(
 
     final_state = initial_state
     found, changed, reply = [], False, ""
+    searched, failed = False, False
     try:
         async for update in graph.astream(initial_state, stream_mode="updates"):
             for node_state in update.values():
@@ -722,11 +739,12 @@ async def stream_chat(
                     if ev["type"] == "cart":
                         changed = True
                     if ev.get("name") in ("search_restaurants", "get_menu") and ev["type"] == "tool_result" and not ev["error"]:
-                        found = found + ev["result"]["dishes"]
+                        found, searched = found + ev["result"]["dishes"], True
                     yield ev
     except APIError as e:
+        failed = True
         logging.warning("LLM request failed: %s", e)
-        text = ("The AI service has hit its usage limit. Please try again later."
+        text = ("The AI service has hit its usage limit. Please try again later, or pick a cuisine below."
                 if isinstance(e, RateLimitError) else "I couldn't reach the AI service. Please try again.")
         if changed:
             text += " Your cart was already updated, so check it before retrying."
@@ -734,6 +752,8 @@ async def stream_chat(
 
     if found and not changed:
         yield {"type": "choices", "options": choices.from_search(uid, found, reply)}
+    elif not changed and (failed or (not found and (searched or "cuisine" in reply.lower()))):
+        yield {"type": "choices", "options": choices.cuisine_buttons(uid, stated_max, stated_allergens)}
 
     yield {
         "type": "done",
