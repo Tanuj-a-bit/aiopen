@@ -1,6 +1,7 @@
 """Genie: LangGraph streaming tool-calling ordering agent backed by Twiggy's MCP tools."""
 import json, logging, os, re, time
 from datetime import datetime, timedelta, timezone
+import httpx
 from typing import Any, AsyncIterator, TypedDict
 import httpx
 from langgraph.graph import END, StateGraph
