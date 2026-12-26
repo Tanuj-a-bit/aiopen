@@ -186,8 +186,8 @@ _NEG_ALLERGEN_RE = re.compile(
     re.I,
 )
 _MAX_TOTAL_RE = re.compile(
-    r"(?:under|below|within|less than|max(?:imum)?(?:\s+of)?|budget(?:\s+of)?)\s*(?:rs\.?|inr|₹)?\s*(\d{2,5})\b(?!\s*(?:min(?:ute)?s?|hrs?|hours?|km)\b)"
-    r"|(?:rs\.?|inr|₹)?\s*(\d{2,5})\s*(?:ke andar|tak|max)\b",
+    r"(?:under|below|within|less than|not more than|no more than|up\s*to|max(?:imum)?(?:\s+of)?|budget(?:\s+(?:is|of))?)\s*(?:rs\.?|inr|₹)?\s*(\d{1,3}(?:,\d{3})+|\d{2,5})\b(?!\s*(?:min(?:ute)?s?|hrs?|hours?|km)\b)"
+    r"|(?:rs\.?|inr|₹)?\s*(\d{1,3}(?:,\d{3})+|\d{2,5})\s*(?:ke andar|tak|max)\b",
     re.I,
 )
 
@@ -279,13 +279,13 @@ def extract_stated_limits(messages: list[dict[str, Any]]) -> tuple[list[str], in
         if msg.get("role") != "user" or _ADD_DISH.search(text):  # "one more dish under 300" prices that dish
             continue
         for m in _MAX_TOTAL_RE.finditer(text):
-            val = int(m.group(1) or m.group(2))
+            val = int((m.group(1) or m.group(2)).replace(",", ""))
             max_total = val
     return sorted(found_allergens), max_total
 
 def dish_price_limit(last_user: str) -> int | None:
     m = _ADD_DISH.search(last_user) and _MAX_TOTAL_RE.search(last_user)
-    return int(m.group(1) or m.group(2)) if m else None
+    return int((m.group(1) or m.group(2)).replace(",", "")) if m else None
 
 def apply_stated_limits(name: str, args: dict[str, Any], stated_allergens: list[str], stated_max: int | None) -> dict[str, Any]:
     out = dict(args)

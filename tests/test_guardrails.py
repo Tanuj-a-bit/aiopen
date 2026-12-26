@@ -52,6 +52,14 @@ def test_time_not_read_as_budget():
     assert agent.extract_stated_limits([{"role": "user", "content": "biryani within 30 minutes"}])[1] is None
     assert agent.extract_stated_limits([{"role": "user", "content": "in less than 30 minutes under 300"}])[1] == 300
 
+
+def test_missed_budgets_extracted():
+    import agent
+    assert agent.extract_stated_limits([{"role": "user", "content": "my budget is 300"}])[1] == 300
+    assert agent.extract_stated_limits([{"role": "user", "content": "upto 300"}])[1] == 300
+    assert agent.extract_stated_limits([{"role": "user", "content": "not more than 250 rupees"}])[1] == 250
+    assert agent.extract_stated_limits([{"role": "user", "content": "under 1,500"}])[1] == 1500
+
 def test_yes_places_order_without_a_model_call(monkeypatch):
     import asyncio, agent
     monkeypatch.setattr(agent, "AsyncOpenAI", lambda **k: pytest.fail("model was called"))
