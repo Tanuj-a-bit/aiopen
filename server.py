@@ -435,6 +435,17 @@ async def restaurant_menu(restaurant_id: str, request: Request):
     except _HANDLED as e:
         return _handle_err(e)
 
+@app.get("/api/suggestions")
+async def suggestions(request: Request):
+    u = None
+    try:
+        u = req_uid(request)
+    except PermissionError:
+        u = None
+    city = request.query_params.get("city")
+    return core.suggest_now(u, city=city)
+
+
 @app.get("/api/dishes")
 async def dishes(request: Request):
     try:

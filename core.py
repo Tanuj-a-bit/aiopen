@@ -1217,3 +1217,102 @@ def get_preferences(uid):
     fav_d = [k for k, _ in sorted(dish_counts.items(), key=lambda kv: -kv[1])[:5]]
     usual = sorted(safe_dishes.values(), key=lambda x: -x["count"])[:3]
     return {"order_count": len(orders), "favorite_restaurants": fav_r, "favorite_dishes": fav_d, "usual_order": usual}
+
+
+_WEATHER_CACHE: dict[str, tuple[float, dict | None]] = {}
+
+
+def _city_coords(city: str) -> tuple[float, float] | None:
+    pts = [(r["lat"], r["lng"]) for r in R.values() if r["city"].lower() == (city or "").lower()]
+    if not pts:
+        return None
+    return (sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts))
+
+
+def fetch_weather(city: str, timeout: float = 2.0) -> dict | None:
+    """Fetch current weather for a city from Open-Meteo (no key). Returns None on timeout/error."""
+    key = (city or "").strip().lower()
+    now = time.time()
+    if key in _WEATHER_CACHE and now - _WEATHER_CACHE[key][0] < 600:
+        return _WEATHER_CACHE[key][1]
+    coords = _city_coords(city)
+    if not coords:
+        return None
+    try:
+        import httpx
+        resp = httpx.get(
+            "https://api.open-meteo.com/v1/forecast",
+            params={"latitude": round(coords[0], 4), "longitude": round(coords[1], 4), "current": "temperature_2m,weather_code"},
+            timeout=timeout,
+        )
+        resp.raise_for_status()
+        cur = resp.json().get("current") or {}
+        temp = float(cur["temperature_2m"])
+        code = int(cur.get("weather_code", 0))
+        if code >= 51:
+            cond = "Rainy"
+        elif code in (2, 3, 45, 48):
+            cond = "Cloudy"
+        elif temp >= 32:
+            cond = "Warm"
+        elif temp <= 20:
+            cond = "Cool"
+        else:
+            cond = "Pleasant"
+        data = {"temp_c": round(temp), "weather_code": code, "condition": cond}
+        _WEATHER_CACHE[key] = (now, data)
+        return data
+    except Exception:
+        return None
+
+
+def suggest_now(uid: int | None, city: str | None = None, timeout: float = 2.0) -> dict:
+    """Time-of-day and weather-aware suggestions using only safe, open dishes."""
+    from datetime import datetime, timedelta, timezone
+    p = load(uid)[0] if uid is not None else {"city": city or "Bengaluru", "diet": "nonveg", "allergens": []}
+    target_city = city or p["city"]
+    hour = datetime.now(timezone(timedelta(hours=5, minutes=30))).hour
+    if 5 <= hour < 11:
+        period, time_kw = "Morning", ("idli", "dosa", "poha", "upma", "paratha", "chai", "coffee", "vada")
+    elif 11 <= hour < 16:
+        period, time_kw = "Lunch", ("biryani", "thali", "rice", "curry", "paneer", "dal", "roti", "bowl")
+    elif 16 <= hour < 19:
+        period, time_kw = "Evening", ("chaat", "samosa", "pakora", "chai", "momos", "dosa", "sandwich", "rolls")
+    else:
+        period, time_kw = "Dinner", ("biryani", "curry", "tandoori", "paneer", "noodles", "tikka", "kebab")
+
+    weather = fetch_weather(target_city, timeout=timeout)
+    if weather:
+        cond = weather["condition"]
+        if cond == "Rainy":
+            weather_kw = ("chai", "pakora", "samosa", "soup", "noodles", "biryani", "masala")
+        elif cond == "Warm":
+            weather_kw = ("lassi", "salad", "curd", "idli", "dosa", "chaat", "juice")
+        elif cond == "Cool":
+            weather_kw = ("soup", "biryani", "curry", "tandoori", "masala", "chai", "tikka")
+        else:
+            weather_kw = ()
+        overall_reason = f"{period} picks · {cond} {weather['temp_c']}°C in {target_city}"
+    else:
+        weather_kw = ()
+        overall_reason = f"{period} picks in {target_city}"
+
+    if uid is not None:
+        candidates = search(uid, limit=30)
+    else:
+        candidates = [
+            d for d in list_all_dishes(city=target_city, open_only=True, limit=30)["dishes"]
+            if d.get("is_open_now")
+        ]
+
+    def _score(d: dict) -> tuple[int, float, int]:
+        text = f"{d['name']} {d.get('cuisine', '')} {d.get('category', '')}".lower()
+        w_hits = sum(1 for k in weather_kw if k in text)
+        t_hits = sum(1 for k in time_kw if k in text)
+        return (w_hits * 2 + t_hits, float(d.get("rating", 0)), -int(d.get("eta_minutes", 60)))
+
+    ranked = sorted(candidates, key=_score, reverse=True)[:4]
+    dishes_out = []
+    for d in ranked:
+        dishes_out.append({**d, "reason": overall_reason})
+    return {"period": period, "city": target_city, "weather": weather, "reason": overall_reason, "dishes": dishes_out}

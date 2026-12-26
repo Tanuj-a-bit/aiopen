@@ -29,6 +29,13 @@ export default function HomePage() {
   const [visibleCount, setVisibleCount] = useState<number>(PAGE_SIZE);
   const [addingId, setAddingId] = useState<string | null>(null);
   const [dishErr, setDishErr] = useState<string>("");
+  const [suggested, setSuggested] = useState<{ reason: string; dishes: any[] } | null>(null);
+
+  useEffect(() => {
+    apiFetch<{ reason: string; dishes: any[] }>(`/api/suggestions?city=${encodeURIComponent(city)}`)
+      .then((d) => setSuggested(d?.dishes?.length ? d : null))
+      .catch(() => setSuggested(null));
+  }, [city, user?.email]);
 
   useEffect(() => {
     setVisibleCount(PAGE_SIZE);
@@ -272,6 +279,53 @@ export default function HomePage() {
           })}
         </div>
       </section>
+
+      {/* Suggested now (time + weather) */}
+      {suggested && suggested.dishes.length > 0 && (
+        <section className="pt-4 pb-2" aria-label="Suggested now">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-lg font-bold text-ink">Suggested now</h2>
+              <p className="text-xs text-muted">{suggested.reason}</p>
+            </div>
+            <span className="inline-flex items-center gap-1 rounded-full bg-brand-soft px-3 py-1 text-[11px] font-semibold text-brand">
+              <Sparkles className="h-3 w-3" /> Safe &amp; open now
+            </span>
+          </div>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            {suggested.dishes.map((d) => (
+              <div
+                key={d.dish_id}
+                className="flex flex-col justify-between rounded-2xl border border-zinc-200/80 bg-white p-3.5 shadow-card transition hover:border-brand/40"
+              >
+                <div className="flex items-start gap-3">
+                  <FoodPhoto
+                    texts={[d.name, d.cuisine]}
+                    alt={d.name}
+                    className="h-16 w-16 shrink-0 rounded-xl"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm font-bold text-ink">{d.name}</p>
+                    <p className="truncate text-xs text-muted">{d.restaurant}</p>
+                    <p className="mt-0.5 text-[11px] font-medium text-emerald-700">{d.reason}</p>
+                  </div>
+                </div>
+                <div className="mt-3 flex items-center justify-between border-t border-zinc-100 pt-2.5 text-xs">
+                  <span className="font-bold text-ink">₹{d.price} · {d.eta_minutes} min</span>
+                  <button
+                    type="button"
+                    disabled={addingId === d.dish_id}
+                    onClick={() => handleAddDish(d.dish_id)}
+                    className="inline-flex items-center gap-1 rounded-full bg-brand px-3 py-1 font-bold text-white transition hover:brightness-105 disabled:opacity-50"
+                  >
+                    <Plus className="h-3 w-3" /> Add
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       {/* Restaurants / All Dishes */}
       <section id="restaurants" className="py-8">
