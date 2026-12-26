@@ -180,9 +180,10 @@ def gate_order(pending: str | None, last_user: str) -> str:
     return pending
 
 _ALLERGEN_WORDS = "|".join(sorted(list(core.ALLERGENS) + list(core.ALIASES.keys()), key=len, reverse=True))
+_ALLERGEN_LIST = rf"(?:{_ALLERGEN_WORDS})(?:\s*(?:,|and|or|ya|aur)\s*(?:{_ALLERGEN_WORDS}))*"
 _NEG_ALLERGEN_RE = re.compile(
-    rf"(?:no|without|avoid|allergic to|allergy to|free of|bina)\s+({_ALLERGEN_WORDS})\b"
-    rf"|\b({_ALLERGEN_WORDS})(?:[-\s]+free|\s+ke\s+bina)\b",
+    rf"(?:no|without|avoid|allergic to|allergy to|free of|bina)\s+({_ALLERGEN_LIST})\b"
+    rf"|\b({_ALLERGEN_LIST})(?:[-\s]+free|\s+ke\s+bina|\s+intolerant|\s+(?:se\s+)?allergy)\b",
     re.I,
 )
 _MAX_TOTAL_RE = re.compile(
@@ -267,7 +268,8 @@ def extract_stated_limits(messages: list[dict[str, Any]]) -> tuple[list[str], in
     for m in _NEG_ALLERGEN_RE.finditer(user_text):
         raw = (m.group(1) or m.group(2) or "").strip().lower()
         if raw:
-            found_allergens.update(core.allergens([raw]))
+            parts = [p.strip() for p in re.split(r"\s*(?:,|\band\b|\bor\b|\bya\b|\baur\b)\s*", raw) if p.strip()]
+            found_allergens.update(core.allergens(parts))
     max_total = None
     asked = ""
     for msg in messages:

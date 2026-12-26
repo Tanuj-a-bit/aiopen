@@ -60,6 +60,16 @@ def test_missed_budgets_extracted():
     assert agent.extract_stated_limits([{"role": "user", "content": "not more than 250 rupees"}])[1] == 250
     assert agent.extract_stated_limits([{"role": "user", "content": "under 1,500"}])[1] == 1500
 
+
+def test_missed_allergies_and_negative_cases():
+    import agent
+    assert agent.extract_stated_limits([{"role": "user", "content": "I have a peanut allergy"}])[0] == ["peanut"]
+    assert agent.extract_stated_limits([{"role": "user", "content": "I am lactose intolerant"}])[0] == ["dairy"]
+    assert agent.extract_stated_limits([{"role": "user", "content": "no peanuts or dairy"}])[0] == ["dairy", "peanut"]
+    assert agent.extract_stated_limits([{"role": "user", "content": "allergic to nuts and dairy"}])[0] == ["dairy", "peanut", "tree_nut"]
+    assert agent.extract_stated_limits([{"role": "user", "content": "mujhe peanut se allergy hai"}])[0] == ["peanut"]
+    assert agent.extract_stated_limits([{"role": "user", "content": "I love peanut chikki"}])[0] == []
+
 def test_yes_places_order_without_a_model_call(monkeypatch):
     import asyncio, agent
     monkeypatch.setattr(agent, "AsyncOpenAI", lambda **k: pytest.fail("model was called"))
