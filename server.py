@@ -351,7 +351,7 @@ async def exchange_session(request: Request):
         u = int(saved["nonce"])
         needs_onboarding = saved["code_verifier"] == "1"
         sid, csrf, _ = core.create_session(u)
-        _SESSION_MCP_TOKENS[core.sha(sid)] = core.rotate_mcp_token(u)
+        _SESSION_MCP_TOKENS[core.sha(sid)] = core.issue_token(u, kind="session")
         resp = JSONResponse({"ok": True, "onboarding": needs_onboarding, "csrf_token": csrf})
         _set_session_cookies(resp, request, sid, csrf)
         return resp
@@ -572,7 +572,11 @@ async def chat_endpoint(request: Request):
     if not bearer:
         sid = request.cookies.get(SESSION_COOKIE)
         if sid:
-            bearer = _SESSION_MCP_TOKENS.get(core.sha(sid))
+            sid_hash = core.sha(sid)
+            bearer = _SESSION_MCP_TOKENS.get(sid_hash)
+            if not bearer:
+                bearer = core.issue_token(u, kind="session", ttl_seconds=3600)
+                _SESSION_MCP_TOKENS[sid_hash] = bearer
 
     mcp_url = os.getenv("MCP_SELF_URL") or f"http://127.0.0.1:{request.url.port or 8000}/mcp"
     executor = None

@@ -89,6 +89,7 @@ class _DB:
         CREATE TABLE IF NOT EXISTS email_otps(email TEXT PRIMARY KEY, otp_hash TEXT, payload TEXT, attempts INTEGER DEFAULT 0, expires REAL);
         CREATE TABLE IF NOT EXISTS confirmations(id TEXT PRIMARY KEY, user_id INTEGER, snapshot TEXT, expires REAL);
         CREATE TABLE IF NOT EXISTS orders(id TEXT PRIMARY KEY, user_id INTEGER, body TEXT, placed REAL, cancelled INTEGER DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS mcp_tokens(token_hash TEXT PRIMARY KEY, user_id INTEGER, kind TEXT DEFAULT 'session', expires REAL);
         """)
 
     def _init_pg(self):
@@ -102,6 +103,7 @@ class _DB:
                 CREATE TABLE IF NOT EXISTS email_otps(email TEXT PRIMARY KEY, otp_hash TEXT, payload TEXT, attempts INTEGER DEFAULT 0, expires DOUBLE PRECISION);
                 CREATE TABLE IF NOT EXISTS confirmations(id TEXT PRIMARY KEY, user_id INTEGER, snapshot TEXT, expires DOUBLE PRECISION);
                 CREATE TABLE IF NOT EXISTS orders(id TEXT PRIMARY KEY, user_id INTEGER, body TEXT, placed DOUBLE PRECISION, cancelled INTEGER DEFAULT 0);
+                CREATE TABLE IF NOT EXISTS mcp_tokens(token_hash TEXT PRIMARY KEY, user_id INTEGER, kind TEXT DEFAULT 'session', expires DOUBLE PRECISION);
                 """)
 
     def _sb_exec(self, sql, params):
@@ -231,6 +233,17 @@ class _DB:
             return _Rows([])
         if s == "DELETE FROM sessions WHERE user_id=?":
             self.http.delete("/sessions", params={"user_id": f"eq.{params[0]}"}).raise_for_status()
+            return _Rows([])
+        if s == "INSERT INTO mcp_tokens(token_hash,user_id,kind,expires) VALUES(?,?,?,?)":
+            th, uid, kind, exp = params
+            self.http.post("/mcp_tokens", json={"token_hash": th, "user_id": uid, "kind": kind, "expires": exp}).raise_for_status()
+            return _Rows([])
+        if s == "SELECT user_id,expires FROM mcp_tokens WHERE token_hash=?":
+            r = self.http.get("/mcp_tokens", params={"select": "user_id,expires", "token_hash": f"eq.{params[0]}", "limit": 1})
+            r.raise_for_status()
+            return _Rows([(x["user_id"], x["expires"]) for x in r.json()])
+        if s == "DELETE FROM mcp_tokens WHERE user_id=?":
+            self.http.delete("/mcp_tokens", params={"user_id": f"eq.{params[0]}"}).raise_for_status()
             return _Rows([])
         if s == "INSERT INTO oauth_states(state,nonce,code_verifier,expires) VALUES(?,?,?,?)":
             st, nonce, verifier, expires = params
@@ -568,8 +581,18 @@ def verify_password_reset_otp(email: str, otp: str, new_password: str) -> str:
     with db:
         db.execute("DELETE FROM email_otps WHERE email=?", (key,))
         db.execute("DELETE FROM sessions WHERE user_id=?", (uid,))
+        db.execute("DELETE FROM mcp_tokens WHERE user_id=?", (uid,))
     set_password(uid, new_password)
     return rotate_mcp_token(uid)
+
+def issue_token(uid: int, kind: str = "session", ttl_seconds: int | None = None) -> str:
+    """Issue a session-scoped bearer token without disturbing the user's persistent MCP token."""
+    token = secrets.token_urlsafe(32)
+    expires = time.time() + (7 * 86400 if ttl_seconds is None else ttl_seconds)
+    with db:
+        db.execute("INSERT INTO mcp_tokens(token_hash,user_id,kind,expires) VALUES(?,?,?,?)",
+                   (sha(token), uid, kind, expires))
+    return token
 
 def login(email, password):
     norm_email = _normalize_email(email)
@@ -579,21 +602,21 @@ def login(email, password):
     if row and row[1]:
         salt, digest = row[1].split(":")
         if secrets.compare_digest(digest, hashlib.scrypt(password.encode(), salt=salt.encode(), n=2**14, r=8, p=1).hex()):
-            token = secrets.token_urlsafe(32)
-            expires = time.time() + TOKEN_TTL_SECONDS
-            with db: db.execute("UPDATE users SET token=?,token_expires=? WHERE id=?", (sha(token), expires, row[0]))
-            return token
+            return issue_token(row[0], kind="session")
     raise ValueError("Wrong email or password")
 
 def auth(token):
     if not token:
         return None
     row = db.execute("SELECT id,token_expires FROM users WHERE token=?", (sha(token),)).fetchone()
-    if not row:
+    if row:
+        if row[1] is not None and row[1] <= time.time():
+            return None
+        return row[0]
+    trow = db.execute("SELECT user_id,expires FROM mcp_tokens WHERE token_hash=?", (sha(token),)).fetchone()
+    if not trow or (trow[1] is not None and trow[1] <= time.time()):
         return None
-    if row[1] is not None and row[1] <= time.time():
-        return None
-    return row[0]
+    return trow[0]
 
 def load(uid):
     p, c = db.execute("SELECT profile,cart FROM users WHERE id=?", (uid,)).fetchone()

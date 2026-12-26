@@ -265,3 +265,58 @@ def test_api_signup_removed_and_demo_otp_disabled_by_default(client, monkeypatch
     r_reset = client.post("/api/auth/forgot-password/send-otp", json={"email": "resetnodemo@example.com"})
     assert r_reset.status_code == 400
     assert "demo_otp" not in r_reset.json()
+
+
+def test_mcp_token_survives_web_login_google_exchange_and_restart_but_revoked_on_reset(client, monkeypatch):
+    auth_oidc.auth_limiter.reset()
+    sent = {}
+    def fake_send(to_email, otp, purpose="signup"):
+        sent["otp"] = otp
+        return True
+    monkeypatch.setattr(core, "_send_otp_email", fake_send)
+
+    # 1. Sign up and get initial MCP token
+    assert client.post("/api/signup/send-otp", json={
+        "email": "mcplife@example.com",
+        "password": "password123",
+        "profile": {"diet": "veg", "city": "Bengaluru", "allergens": [], "budget": 500},
+    }).status_code == 200
+    r_signup = client.post("/api/signup/verify-otp", json={"email": "mcplife@example.com", "otp": sent["otp"]})
+    assert r_signup.status_code == 200
+    mcp_tok = r_signup.json()["token"]
+
+    mcp_headers = {
+        "Authorization": f"Bearer {mcp_tok}",
+        "Accept": "application/json, text/event-stream",
+        "Content-Type": "application/json",
+    }
+    init_req = {
+        "jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "pytest", "version": "1.0"}},
+    }
+    assert client.post("/mcp", headers=mcp_headers, json=init_req).status_code == 200
+
+    # 2. Web login must NOT revoke mcp_tok
+    r_login = client.post("/api/login", json={"email": "mcplife@example.com", "password": "password123"})
+    assert r_login.status_code == 200
+    assert client.post("/mcp", headers=mcp_headers, json=init_req).status_code == 200
+
+    # 3. Simulated server restart (clear in-memory cache) must NOT break mcp_tok
+    server._SESSION_MCP_TOKENS.clear()
+    assert client.post("/mcp", headers=mcp_headers, json=init_req).status_code == 200
+
+    # 4. Google OAuth exchange must NOT revoke a Google user's MCP token
+    g_uid, _ = core.find_or_create_google_user("sub-mcp-keep", "gkeep@example.com")
+    g_mcp_tok = core.rotate_mcp_token(g_uid)
+    g_headers = {**mcp_headers, "Authorization": f"Bearer {g_mcp_tok}"}
+    assert client.post("/mcp", headers=g_headers, json=init_req).status_code == 200
+    core.create_oauth_state("ex:keep-code", str(g_uid), "0", ttl_seconds=60)
+    assert client.post("/api/auth/exchange", json={"code": "keep-code"}).status_code == 200
+    assert client.post("/mcp", headers=g_headers, json=init_req).status_code == 200
+
+    # 5. Password reset MUST revoke mcp_tok
+    assert client.post("/api/auth/forgot-password/send-otp", json={"email": "mcplife@example.com"}).status_code == 200
+    assert client.post("/api/auth/forgot-password/reset", json={
+        "email": "mcplife@example.com", "otp": sent["otp"], "password": "newpassword99",
+    }).status_code == 200
+    assert client.post("/mcp", headers=mcp_headers, json=init_req).status_code == 401
