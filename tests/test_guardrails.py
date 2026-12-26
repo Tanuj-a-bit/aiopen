@@ -129,6 +129,11 @@ def test_task6_spicy_eta_and_no_unasked_dish_swap():
             ],
             idli["id"],
         )
+    # Rejected dish must NOT be treated as the requested dish when asking for a replacement
+    agent.verify_named_dish_match(
+        [{"role": "user", "content": "I don't want masala dosa, get me something else"}],
+        idli["id"],
+    )
 
 def test_yes_places_order_without_a_model_call(monkeypatch):
     import asyncio, agent

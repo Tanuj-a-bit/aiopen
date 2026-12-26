@@ -309,6 +309,7 @@ export function GenieWidget() {
     };
     rec.onerror = () => setListening(false);
     rec.onend = () => setListening(false);
+    window.speechSynthesis?.cancel();
     rec.start();
   };
 

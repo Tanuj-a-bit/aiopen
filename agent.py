@@ -368,6 +368,12 @@ def extract_named_dish(text: str) -> str | None:
             return phrase
     return None
 
+_REJECTED_DISH_PHRASE = re.compile(
+    r"\b(?:don'?t\s+want|do\s+not\s+want|remove|replace|swap|instead\s+of)\s+(?:the\s+|my\s+)?([a-z][a-z\s]{1,35}?)(?=[,.;!?]|\s+(?:for|with|and|get|give|show|order|please|something|instead|to)\b|$)"
+    r"|\b([a-z][a-z\s]{1,35}?)\s+(?:hata\s*do|nikal\s*do|nahi\s+chahiye)\b",
+    re.I,
+)
+
 def verify_named_dish_match(messages: list[dict[str, Any]], dish_id: str) -> None:
     """Block silently swapping an explicitly named dish on any turn without asking the user."""
     if dish_id not in core.D:
@@ -385,7 +391,8 @@ def verify_named_dish_match(messages: list[dict[str, Any]], dish_id: str) -> Non
     chosen = core.base_name(core.D[dish_id]["name"])
     if prev_assistant and (any(w in prev_assistant for w in ("instead", "alternative", "similar", "swap")) or chosen in prev_assistant):
         return
-    requested = extract_named_dish(last_user)
+    cleaned = _REJECTED_DISH_PHRASE.sub(" ", last_user)
+    requested = extract_named_dish(cleaned)
     if not requested:
         return
     if not all(tok in chosen for tok in requested.split()):
