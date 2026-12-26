@@ -1,4 +1,8 @@
-import asyncio, agent, core
+import asyncio, pytest, agent, core
+
+@pytest.fixture(autouse=True)
+def always_open(monkeypatch):
+    monkeypatch.setattr(core, "is_open", lambda r: r["is_open"])
 
 def test_transcript_flow():
     uid = core.auth(core.make_user({"diet": "veg", "allergens": [], "city": "Bengaluru", "budget": 500}))

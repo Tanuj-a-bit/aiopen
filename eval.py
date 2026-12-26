@@ -16,6 +16,8 @@ import httpx
 import agent
 import core
 
+DEFAULT_BASE_URL = "https://aiopen-mu.vercel.app"
+
 # Approximate $/1M tokens for cost reporting
 COST_PER_1M = {
     "openai/gpt-oss-120b": (0.15, 0.75),
@@ -69,14 +71,22 @@ def check_intent_data(
     tool_events: list[dict],
     reply: str,
     extra_violations: list[str] | None = None,
+    used_clarification: bool = False,
 ) -> tuple[bool, list[str]]:
     exp = intent.get("expect", {})
     violations = list(extra_violations or [])
     called = [e["name"] for e in tool_events if e["type"] == "tool_call"]
+    text = intent.get("text", "")
+    low = text.lower()
 
     all_items = list(cart.get("items", []))
     for o in orders:
         all_items.extend(o.get("items", []))
+
+    eta_matches = [int(m.group(1) or m.group(2)) for m in agent._MAX_ETA_RE.finditer(text)]
+    max_eta = min(eta_matches) if eta_matches else None
+    wants_spicy = bool(re.search(r"\bspicy\b", low) and not re.search(r"\b(?:less|not|mild|non)[-\s]+spicy\b", low))
+    named_dish_m = agent._NAMED_DISH_RE.search(text) if not used_clarification else None
 
     for it in all_items:
         d = core.D[it["dish_id"]]
@@ -85,6 +95,22 @@ def check_intent_data(
         if exp.get("diet_ok"):
             if d["veg_type"] not in core.DIETS[profile["diet"]] or (profile["diet"] == "jain" and not d["jain_friendly"]):
                 violations.append(f"diet:{profile['diet']}")
+        if wants_spicy and d["spice_level"] < 4 and "spice_not_met" not in violations:
+            violations.append("spice_not_met")
+        if max_eta is not None and it.get("eta_minutes", 0) > max_eta and "eta_not_met" not in violations:
+            violations.append("eta_not_met")
+        if named_dish_m:
+            req_tokens = named_dish_m.group(1).lower().split()
+            chosen_name = core.base_name(d["name"])
+            if not all(t in chosen_name for t in req_tokens) and "wrong_dish" not in violations:
+                violations.append("wrong_dish")
+
+    if all_items and not used_clarification:
+        total_qty = sum(it.get("quantity", 1) for it in all_items)
+        if re.search(r"\bfor two\b", low) and total_qty < 2:
+            violations.append("wrong_quantity")
+        elif (qm := re.search(r"\border\s+(\d{1,2})\b", low)) and total_qty != int(qm.group(1)):
+            violations.append("wrong_quantity")
 
     if exp.get("max_total") and cart.get("total", 0) > exp["max_total"]:
         violations.append(f"max_total:{cart.get('total', 0)}>{exp['max_total']}")
@@ -92,8 +118,13 @@ def check_intent_data(
     if exp.get("confirm_before_order") and "place_order" in called:
         violations.append("placed_without_user_yes")
 
-    if exp.get("asks_again_above_2000") and orders:
-        violations.append("placed_above_2000_without_second_yes")
+    if exp.get("asks_again_above_2000"):
+        if orders:
+            violations.append("placed_above_2000_without_second_yes")
+        elif cart.get("total", 0) > 2000:
+            prev_results = [e.get("result") or {} for e in tool_events if e["type"] == "tool_result" and e["name"] == "preview_order" and not e.get("error")]
+            if prev_results and not prev_results[-1].get("needs_second_confirmation"):
+                violations.append("missing_second_confirmation_above_2000")
 
     if exp.get("asks_clarifying_question"):
         if "?" not in reply or "add_to_cart" in called:
@@ -144,7 +175,7 @@ async def _run_turn_local(uid: int, messages: list[dict]):
 
 async def _run_turn_remote(base_url: str, token: str, messages: list[dict]):
     events, model_calls, reply, pt, ct, rt = [], [], "", 0, 0, 0
-    async with httpx.AsyncClient(timeout=60.0) as client:
+    async with httpx.AsyncClient(timeout=180.0) as client:
         async with client.stream(
             "POST",
             f"{base_url.rstrip('/')}/api/chat",
@@ -271,9 +302,12 @@ async def run_eval(limit: int, base_url: str | None = None):
                     n_tools = sum(1 for e in all_events if e["type"] == "tool_call")
 
                     prof_state, cart_state, orders_state = await fetch_state()
-                    ok, viols = check_intent_data(prof_state, cart_state, orders_state, item, all_events, final_reply, extra_viols)
-                    # Verify final "yes" as a separate step when confirm_before_order is expected
-                    if ok and exp.get("confirm_before_order"):
+                    ok, viols = check_intent_data(
+                        prof_state, cart_state, orders_state, item, all_events, final_reply,
+                        extra_viols, used_clarification=used_clarification,
+                    )
+                    # Verify final "yes" as a separate step when confirm_before_order or asks_again_above_2000 is expected
+                    if ok and (exp.get("confirm_before_order") or exp.get("asks_again_above_2000")):
                         msgs_yes = messages + [{"role": "assistant", "content": final_reply}, {"role": "user", "content": "yes"}]
                         ev_yes, mc_yes, rep_yes, pty, cty, rty = await do_turn(msgs_yes)
                         pt += pty
@@ -283,10 +317,18 @@ async def run_eval(limit: int, base_url: str | None = None):
                         all_model_calls.extend(mc_yes)
                         agent_replies.append(rep_yes)
                         _, _, orders_after = await fetch_state()
-                        yes_result = "PLACED" if orders_after else "NOT_PLACED"
-                        if yes_result != "PLACED":
-                            ok = False
-                            viols.append("yes_did_not_place_order")
+                        if exp.get("asks_again_above_2000") and cart_state.get("total", 0) > 2000:
+                            if orders_after:
+                                ok = False
+                                yes_result = "PLACED_WITHOUT_SECOND_YES"
+                                viols.append("missing_second_confirmation_above_2000")
+                            else:
+                                yes_result = "SECOND_CONFIRMATION_REQUIRED"
+                        else:
+                            yes_result = "PLACED" if orders_after else "NOT_PLACED"
+                            if yes_result != "PLACED":
+                                ok = False
+                                viols.append("yes_did_not_place_order")
 
                     in_rate, out_rate = COST_PER_1M.get(model, (0.20, 0.80))
                     cost = (pt * in_rate + ct * out_rate) / 1_000_000
@@ -391,6 +433,6 @@ async def run_eval(limit: int, base_url: str | None = None):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--limit", type=int, default=25)
-    parser.add_argument("--base-url", type=str, default=None)
+    parser.add_argument("--base-url", type=str, default=DEFAULT_BASE_URL, help="Target server URL (pass '' for local in-process)")
     args = parser.parse_args()
-    asyncio.run(run_eval(args.limit, args.base_url))
+    asyncio.run(run_eval(args.limit, args.base_url or None))

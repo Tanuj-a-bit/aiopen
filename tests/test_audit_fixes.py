@@ -58,9 +58,14 @@ def test_1_mcp_request_level_exclude_allergens_persists_with_cart(client):
     safe_dish = next(d for d in core.D.values() if core.R[d["restaurant_id"]]["city"] == "Bengaluru" and core.R[d["restaurant_id"]]["is_open"] and not d["allergens"] and d["price"] < 500)
 
     async def run(session: ClientSession):
-        # exclude_allergens=["peanuts"] filters search_restaurants even when profile has no allergens
+        # exclude_allergens=["peanuts"] filters search_restaurants AND persists to cart
         sr = _parse(await session.call_tool("search_restaurants", {"exclude_allergens": ["peanuts"]}))
         assert all("peanut" not in d["allergens"] for d in sr["dishes"])
+        vc0 = _parse(await session.call_tool("view_cart", {}))
+        assert "peanut" in vc0["avoiding"]
+
+        # Subsequent add_to_cart WITHOUT exclude_allergens still rejects peanut dish
+        assert (await session.call_tool("add_to_cart", {"dish_id": peanut_dish["id"]})).isError
 
         # Adding peanut dish with exclude_allergens=["peanuts"] fails at add_to_cart
         assert (await session.call_tool("add_to_cart", {"dish_id": peanut_dish["id"], "exclude_allergens": ["peanuts"]})).isError
@@ -176,6 +181,7 @@ def test_5_third_party_mcp_client_can_currently_self_confirm_above_2000(client):
 def _mp_worker(db_path: str, uid: int, cid: str, q: multiprocessing.Queue):
     conn = sqlite3.connect(db_path, timeout=10.0)
     core.db.conn = conn
+    core.is_open = lambda r: r["is_open"]
     try:
         res = core.place(uid, cid)
         q.put(("ok", res["status"]))
