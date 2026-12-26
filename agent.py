@@ -186,7 +186,7 @@ _NEG_ALLERGEN_RE = re.compile(
     re.I,
 )
 _MAX_TOTAL_RE = re.compile(
-    r"(?:under|below|within|less than|max(?:imum)?(?:\s+of)?|budget(?:\s+of)?)\s*(?:rs\.?|inr|₹)?\s*(\d{2,5})\b"
+    r"(?:under|below|within|less than|max(?:imum)?(?:\s+of)?|budget(?:\s+of)?)\s*(?:rs\.?|inr|₹)?\s*(\d{2,5})\b(?!\s*(?:min(?:ute)?s?|hrs?|hours?|km)\b)"
     r"|(?:rs\.?|inr|₹)?\s*(\d{2,5})\s*(?:ke andar|tak|max)\b",
     re.I,
 )
@@ -459,6 +459,7 @@ class AgentState(TypedDict):
     tool_call_count: int
     prompt_tokens: int
     completion_tokens: int
+    reasoning_tokens: int
 
 
 def build_agent_graph(client: AsyncOpenAI, model: str, exe: Any, uid: int, max_steps: int,
@@ -493,11 +494,23 @@ def build_agent_graph(client: AsyncOpenAI, model: str, exe: Any, uid: int, max_s
         events: list[dict[str, Any]] = []
         pt = state["prompt_tokens"]
         ct = state["completion_tokens"]
+        rt = state["reasoning_tokens"]
+        call_pt = call_ct = call_rt = 0
+        used_model = model
 
         async for chunk in stream:
             if getattr(chunk, "usage", None):
-                pt += getattr(chunk.usage, "prompt_tokens", 0) or 0
-                ct += getattr(chunk.usage, "completion_tokens", 0) or 0
+                u = chunk.usage
+                cpt = getattr(u, "prompt_tokens", 0) or 0
+                cct = getattr(u, "completion_tokens", 0) or 0
+                det = getattr(u, "completion_tokens_details", None)
+                crt = (getattr(det, "reasoning_tokens", 0) or 0) if det else 0
+                call_pt += cpt
+                call_ct += cct
+                call_rt += crt
+                pt += cpt
+                ct += cct
+                rt += crt
             if not chunk.choices:
                 continue
             delta = chunk.choices[0].delta
@@ -533,6 +546,14 @@ def build_agent_graph(client: AsyncOpenAI, model: str, exe: Any, uid: int, max_s
         else:
             convo.append({"role": "assistant", "content": assistant_text})
 
+        events.append({
+            "type": "model_call",
+            "step": state["steps"] + 1,
+            "model": used_model,
+            "prompt_tokens": call_pt,
+            "completion_tokens": call_ct,
+            "reasoning_tokens": call_rt,
+        })
         return {
             **state,
             "convo": convo,
@@ -541,6 +562,7 @@ def build_agent_graph(client: AsyncOpenAI, model: str, exe: Any, uid: int, max_s
             "steps": state["steps"] + 1,
             "prompt_tokens": pt,
             "completion_tokens": ct,
+            "reasoning_tokens": rt,
         }
 
     async def tools_node(state: AgentState) -> AgentState:
@@ -694,15 +716,22 @@ async def stream_chat(
     qty, keep = choices.QTY.fullmatch(last_user.strip()), choices.KEEP.fullmatch(last_user.strip())
     items = core.load(uid)[1]["items"]
     if items and (keep or (qty and 0 < int(qty.group(1)) <= 50)):
-        t0, buttons = time.time(), []
+        t0, buttons, n_tools = time.time(), [], 0
         try:
             over = qty and choices.over_budget(uid, int(qty.group(1)), stated_max)
             if over:
                 text, buttons = over
             else:
                 if qty:
-                    await exe.call("add_to_cart", {"dish_id": list(items)[-1], "quantity": int(qty.group(1))})
+                    n_tools += 1
+                    args_qty = {"dish_id": list(items)[-1], "quantity": int(qty.group(1))}
+                    yield {"type": "tool_call", "id": "shortcut_qty", "name": "add_to_cart", "args": args_qty}
+                    res_qty = await exe.call("add_to_cart", args_qty)
+                    yield {"type": "tool_result", "id": "shortcut_qty", "name": "add_to_cart", "result": res_qty, "error": None}
+                n_tools += 1
+                yield {"type": "tool_call", "id": "shortcut_prev", "name": "preview_order", "args": {}}
                 v = await exe.call("preview_order", {})
+                yield {"type": "tool_result", "id": "shortcut_prev", "name": "preview_order", "result": v, "error": None}
                 lines = ", ".join(f"{i['quantity']} × {i['name']}" for i in v["items"])
                 text = f"Your cart: {lines}. Total ₹{v['total']}. Reply yes to order."
                 buttons = [choices.opt("Yes, place order", "yes")]
@@ -711,7 +740,7 @@ async def stream_chat(
             text = f"I couldn't update the cart: {e}"
         yield {"type": "token", "text": text}
         yield {"type": "choices", "options": buttons}
-        yield {"type": "done", "tool_calls": 0, "latency_ms": round((time.time() - t0) * 1000), "model": "none"}
+        yield {"type": "done", "tool_calls": n_tools, "latency_ms": round((time.time() - t0) * 1000), "model": "none"}
         return
 
         # A key typed in the browser is never swapped for a server key
@@ -735,6 +764,7 @@ async def stream_chat(
         "tool_call_count": 0,
         "prompt_tokens": 0,
         "completion_tokens": 0,
+        "reasoning_tokens": 0,
     }
 
     final_state = initial_state
@@ -773,5 +803,6 @@ async def stream_chat(
         "model": model,
         "prompt_tokens": final_state["prompt_tokens"],
         "completion_tokens": final_state["completion_tokens"],
+        "reasoning_tokens": final_state["reasoning_tokens"],
         "mcp_connected": bool(getattr(exe, "mcp_connected", False)),
     }

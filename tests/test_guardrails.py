@@ -46,6 +46,12 @@ def test_typed_limits_enforced_in_code():
     assert args["avoid_allergens"] == ["gluten", "peanut"]
     assert args["max_total"] == 300
 
+
+def test_time_not_read_as_budget():
+    import agent
+    assert agent.extract_stated_limits([{"role": "user", "content": "biryani within 30 minutes"}])[1] is None
+    assert agent.extract_stated_limits([{"role": "user", "content": "in less than 30 minutes under 300"}])[1] == 300
+
 def test_yes_places_order_without_a_model_call(monkeypatch):
     import asyncio, agent
     monkeypatch.setattr(agent, "AsyncOpenAI", lambda **k: pytest.fail("model was called"))
