@@ -23,8 +23,9 @@ AVG_PREP = {
     if (preps := [d["prep_minutes"] for d in D.values() if d["restaurant_id"] == rid])
 }
 ALLERGENS = {a for d in D.values() for a in d["allergens"]}
-ALIASES = {"peanuts": ["peanut"], "nuts": ["peanut", "tree_nut"], "tree nuts": ["tree_nut"], "milk": ["dairy"],
-           "lactose": ["dairy"], "eggs": ["egg"], "wheat": ["gluten"], "soya": ["soy"], "prawn": ["shellfish"]}
+ALIASES = {"peanuts": ["peanut"], "nuts": ["peanut", "tree_nut"], "tree nuts": ["tree_nut"], "tree_nuts": ["tree_nut"],
+           "milk": ["dairy"], "lactose": ["dairy"], "eggs": ["egg"], "wheat": ["gluten"], "soya": ["soy"],
+           "prawn": ["shellfish"], "shellfishes": ["shellfish"]}
 DIETS = {"veg": {"veg"}, "jain": {"veg"}, "eggetarian": {"veg", "egg"}, "nonveg": {"veg", "egg", "nonveg"}}
 
 IntegrityError = (sqlite3.IntegrityError,) + ((psycopg2.IntegrityError,) if psycopg2 else ())
@@ -160,6 +161,14 @@ class _DB:
             return _Rows([(x["id"],) for x in r.json()])
         if s == "SELECT snapshot FROM confirmations WHERE id=? AND user_id=? AND expires>?":
             r = self.http.get("/confirmations", params={"select": "snapshot", "id": f"eq.{params[0]}", "user_id": f"eq.{params[1]}", "expires": f"gt.{params[2]}", "limit": 1})
+            r.raise_for_status()
+            return _Rows([(x["snapshot"],) for x in r.json()])
+        if s == "DELETE FROM confirmations WHERE id=? AND user_id=? AND expires>? RETURNING snapshot":
+            r = self.http.delete(
+                "/confirmations",
+                params={"id": f"eq.{params[0]}", "user_id": f"eq.{params[1]}", "expires": f"gt.{params[2]}"},
+                headers={"Prefer": "return=representation"},
+            )
             r.raise_for_status()
             return _Rows([(x["snapshot"],) for x in r.json()])
         if s == "DELETE FROM confirmations WHERE id=?":
@@ -611,7 +620,15 @@ def eta(p, r, prep):
 
 def problem(p, d, avoid):
     r = R[d["restaurant_id"]]
-    bad = set(d["allergens"]) & (set(p["allergens"]) | set(avoid))
+    user_avoid = set(p["allergens"]) | set(avoid)
+    raw_allergens = d.get("allergens")
+    if raw_allergens is None:
+        if user_avoid:
+            return "allergen information unavailable"
+        dish_allergens = set()
+    else:
+        dish_allergens = set(raw_allergens)
+    bad = dish_allergens & user_avoid
     if bad: return f"contains allergen: {', '.join(sorted(bad))}"
     if d["veg_type"] not in DIETS[p["diet"]] or (p["diet"] == "jain" and not d["jain_friendly"]):
         return f"breaks your {p['diet']} diet"
@@ -623,9 +640,10 @@ def dish(p, d, origin=None):  # restaurant description is deliberately never exp
     ref = origin or p
     travel, _ = travel_minutes_between(ref["lat"], ref["lng"], r["lat"], r["lng"])
     exact_prep = d["prep_minutes"]
+    raw_allergens = d.get("allergens")
     return {"dish_id": d["id"], "name": d["name"], "restaurant_id": r["id"], "restaurant": r["name"],
             "cuisine": r["cuisine"], "price": d["price"], "spice_level": d["spice_level"],
-            "allergens": d["allergens"], "rating": d["rating"],
+            "allergens": list(raw_allergens) if raw_allergens is not None else [], "rating": d["rating"],
             "prep_minutes": exact_prep, "travel_minutes": travel, "eta_minutes": round(exact_prep + travel)}
 
 def _search_reason(p, d, x, min_spice=None, max_spice=None):
@@ -798,12 +816,19 @@ def preview(uid):
         "budget_warning": budget_warning,
     }
 
+def _claim_confirmation(uid, confirmation_id):
+    with db:
+        row = db.execute(
+            "DELETE FROM confirmations WHERE id=? AND user_id=? AND expires>? RETURNING snapshot",
+            (confirmation_id, uid, time.time()),
+        ).fetchone()
+    return row
+
 def place(uid, confirmation_id):
     if not confirmation_id or not str(confirmation_id).strip():
         raise TwiggyError("CONFIRMATION_REQUIRED", "confirmation_id is required", "Call preview_order first")
     with _user_lock(uid):
-        row = db.execute("SELECT snapshot FROM confirmations WHERE id=? AND user_id=? AND expires>?",
-                         (confirmation_id, uid, time.time())).fetchone()
+        row = _claim_confirmation(uid, confirmation_id)
         if not row:
             raise TwiggyError("INVALID_CONFIRMATION", "Invalid or expired confirmation id", "Call preview_order again")
         snap = json.loads(row[0])
@@ -817,7 +842,6 @@ def place(uid, confirmation_id):
                     "message": f"Order is ₹{total}, above ₹2,000. Ask the user again; only after a new yes, call place_order with this id."}
         oid = "O" + secrets.token_hex(6)
         with db:
-            db.execute("DELETE FROM confirmations WHERE id=?", (confirmation_id,))
             db.execute("INSERT INTO orders(id,user_id,body,placed) VALUES(?,?,?,?)", (oid, uid, json.dumps(view(uid)), time.time()))
         save(uid, empty())
         return {"status": "PLACED", "order_id": oid, "total": total, "message": "Order placed"}
@@ -972,6 +996,7 @@ def update_profile(uid, updates):
         set_password(uid, updates["password"])
     with db:
         db.execute("UPDATE users SET profile=?,onboarding_complete=1 WHERE id=?", (json.dumps(p), uid))
+    clear_confirmations(uid)
     return get_profile(uid)
 
 def _distance_km(lat1, lng1, lat2, lng2):

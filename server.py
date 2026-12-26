@@ -88,29 +88,38 @@ def _client_ip(request: Request) -> str:
         return fwd.split(",")[0].strip()
     return request.client.host if request.client else "unknown"
 
+def _merge_allergens(a: list[str] | None, b: list[str] | None) -> list[str] | None:
+    merged = [*(a or []), *(b or [])]
+    return merged or None
+
 @mcp.tool()
 def search_restaurants(ctx: Context, query: str | None = None, cuisine: str | None = None, max_price: int | None = None,
         min_rating: float | None = None, max_eta: int | None = None, min_spice: int | None = None,
         max_spice: int | None = None, veg_only: bool = False, avoid_allergens: list[str] | None = None,
-        exclude_names: list[str] | None = None) -> Dishes:
+        exclude_allergens: list[str] | None = None, exclude_names: list[str] | None = None) -> Dishes:
     """Search open restaurants' dishes that are safe for this user. query matches dish or restaurant name.
     exclude_names skips dishes (all sizes) the user has already seen or does not want."""
     return Dishes(**core.search_detailed(uid(ctx), query, cuisine, max_price, min_rating, max_eta,
-                                          min_spice, max_spice, veg_only, avoid_allergens,
+                                          min_spice, max_spice, veg_only,
+                                          _merge_allergens(avoid_allergens, exclude_allergens),
                                           exclude_names=exclude_names))
 
 @mcp.tool()
-def get_menu(ctx: Context, restaurant_id: str, avoid_allergens: list[str] | None = None) -> Dishes:
+def get_menu(ctx: Context, restaurant_id: str, avoid_allergens: list[str] | None = None,
+             exclude_allergens: list[str] | None = None) -> Dishes:
     """Menu of one restaurant, limited to dishes safe for this user."""
     if restaurant_id not in core.R:
         raise ValueError(f"Unknown restaurant '{restaurant_id}'")
-    return Dishes(dishes=core.search(uid(ctx), restaurant_id=restaurant_id, avoid_allergens=avoid_allergens, limit=50))
+    return Dishes(dishes=core.search(uid(ctx), restaurant_id=restaurant_id,
+                                     avoid_allergens=_merge_allergens(avoid_allergens, exclude_allergens), limit=50))
 
 @mcp.tool()
 def add_to_cart(ctx: Context, dish_id: str, quantity: int = 1, replace: bool = False,
-        avoid_allergens: list[str] | None = None, max_total: int | None = None) -> Cart:
+        avoid_allergens: list[str] | None = None, exclude_allergens: list[str] | None = None,
+        max_total: int | None = None) -> Cart:
     """SET a dish's quantity (0 removes). replace empties the cart first. max_total is the user's price limit."""
-    return Cart(**core.add(uid(ctx), dish_id, quantity, replace, avoid_allergens, max_total))
+    return Cart(**core.add(uid(ctx), dish_id, quantity, replace,
+                           _merge_allergens(avoid_allergens, exclude_allergens), max_total))
 
 @mcp.tool()
 def view_cart(ctx: Context) -> Cart:

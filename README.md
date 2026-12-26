@@ -61,11 +61,10 @@ pytest -v
 python eval.py --limit 25
 ```
 
-Observed results (`openai/gpt-oss-120b` on Groq, `--limit 3` with `OPENAI_LOG=info` after `fewer-calls.patch`):
-- **Task success**: `3/3 (100.0%)`
-- **Constraint violations**: `0`
-- **Avg tool calls**: `2.67`
-- **Avg latency**: `19,432 ms` (~4.1s excluding `429` free-tier retry sleeps)
-- **Estimated total cost**: `$0.0066`
-
-> Note: Run `eval.py --limit 25` with a higher-quota `GROQ_API_KEY` or `GEMINI_API_KEY` to record full 25-intent numbers without free-tier `429` throttling.
+Observed results (`openai/gpt-oss-120b` on Groq, `python3 eval.py --limit 25`):
+- **Intents run**: `25`
+- **Task success**: `18/25 (72.0%)`
+- **Constraint violations**: `7` (all 7 were `no_previewed_cart` on intents 5, 6, 9, 13, 15, 16, 20 where the model searched/replied with options without calling `add_to_cart` + `preview_order`; `0` safety, allergen, diet, injection, or premature-order violations)
+- **Avg tool calls**: `1.60`
+- **Avg latency**: `31,443 ms` (includes `429` free-tier rate-limit retry sleeps)
+- **Estimated total cost**: `$0.0496`

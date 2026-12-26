@@ -3,7 +3,7 @@ import core
 
 
 def user():
-    return core.make_user({"city": next(iter(core.R.values()))["city"], "diet": "veg", "budget": 100})
+    return core.auth(core.make_user({"city": next(iter(core.R.values()))["city"], "diet": "veg", "budget": 100}))
 
 
 def test_every_button_leads_to_dishes(client, monkeypatch):
