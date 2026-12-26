@@ -83,10 +83,13 @@ def req_uid(request: Request, check_csrf: bool = False) -> int:
     return sess["user_id"]
 
 def _client_ip(request: Request) -> str:
-    fwd = request.headers.get("x-forwarded-for", "")
-    if fwd:
-        return fwd.split(",")[0].strip()
+    # Never trust client-supplied X-Forwarded-For; use the actual peer socket address
     return request.client.host if request.client else "unknown"
+
+def _rate_key(prefix: str, request: Request, body: dict | None = None) -> str:
+    email = str((body or {}).get("email") or "").strip().lower()
+    ip = _client_ip(request)
+    return f"{prefix}:{ip}:{email}" if email else f"{prefix}:{ip}"
 
 def _merge_allergens(a: list[str] | None, b: list[str] | None) -> list[str] | None:
     merged = [*(a or []), *(b or [])]
@@ -210,20 +213,20 @@ async def eval_token(request: Request):
 
 @app.post("/api/signup/send-otp")
 async def signup_send_otp(request: Request):
-    if not auth_oidc.auth_limiter.check(f"otp:{_client_ip(request)}"):
-        return JSONResponse({"error": "Too many OTP requests. Please wait a minute."}, status_code=429)
     try:
         b = await request.json()
+        if not auth_oidc.auth_limiter.check(_rate_key("otp", request, b)):
+            return JSONResponse({"error": "Too many OTP requests. Please wait a minute."}, status_code=429)
         return core.request_signup_otp(b["email"], b["password"], b["profile"])
     except _HANDLED as e:
         return _handle_err(e)
 
 @app.post("/api/signup/verify-otp")
 async def signup_verify_otp(request: Request):
-    if not auth_oidc.auth_limiter.check(f"verify:{_client_ip(request)}"):
-        return JSONResponse({"error": "Too many verification attempts. Please wait a minute."}, status_code=429)
     try:
         b = await request.json()
+        if not auth_oidc.auth_limiter.check(_rate_key("verify", request, b)):
+            return JSONResponse({"error": "Too many verification attempts. Please wait a minute."}, status_code=429)
         token = core.verify_signup_otp(b["email"], b["otp"])
         u = core.auth(token)
         sid, csrf, _ = core.create_session(u)
@@ -236,10 +239,10 @@ async def signup_verify_otp(request: Request):
 
 @app.post("/api/login")
 async def login(request: Request):
-    if not auth_oidc.auth_limiter.check(f"login:{_client_ip(request)}"):
-        return JSONResponse({"error": "Too many login attempts. Please wait a minute."}, status_code=429)
     try:
         b = await request.json()
+        if not auth_oidc.auth_limiter.check(_rate_key("login", request, b)):
+            return JSONResponse({"error": "Too many login attempts. Please wait a minute."}, status_code=429)
         token = core.login(b["email"], b["password"])
         u = core.auth(token)
         sid, csrf, _ = core.create_session(u)
@@ -273,20 +276,20 @@ async def logout(request: Request):
 
 @app.post("/api/auth/forgot-password/send-otp")
 async def forgot_send_otp(request: Request):
-    if not auth_oidc.auth_limiter.check(f"forgot_otp:{_client_ip(request)}"):
-        return JSONResponse({"error": "Too many OTP requests. Please wait a minute."}, status_code=429)
     try:
         b = await request.json()
+        if not auth_oidc.auth_limiter.check(_rate_key("forgot_otp", request, b)):
+            return JSONResponse({"error": "Too many OTP requests. Please wait a minute."}, status_code=429)
         return core.request_password_reset_otp(b["email"])
     except _HANDLED as e:
         return _handle_err(e)
 
 @app.post("/api/auth/forgot-password/reset")
 async def forgot_reset_password(request: Request):
-    if not auth_oidc.auth_limiter.check(f"forgot_reset:{_client_ip(request)}"):
-        return JSONResponse({"error": "Too many reset attempts. Please wait a minute."}, status_code=429)
     try:
         b = await request.json()
+        if not auth_oidc.auth_limiter.check(_rate_key("forgot_reset", request, b)):
+            return JSONResponse({"error": "Too many reset attempts. Please wait a minute."}, status_code=429)
         token = core.verify_password_reset_otp(b["email"], b["otp"], b["password"])
         u = core.auth(token)
         sid, csrf, _ = core.create_session(u)

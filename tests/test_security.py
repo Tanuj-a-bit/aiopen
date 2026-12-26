@@ -160,6 +160,29 @@ def test_login_rate_limiting(client):
     auth_oidc.auth_limiter.reset()
 
 
+def test_rate_limit_ignores_spoofed_xff_and_isolates_vercel_users(client):
+    auth_oidc.auth_limiter.reset()
+    # 1. Spoofing a different X-Forwarded-For on every request must NOT bypass rate limiting
+    statuses = []
+    for i in range(18):
+        r = client.post(
+            "/api/login",
+            headers={"X-Forwarded-For": f"203.0.113.{i + 1}"},
+            json={"email": "attacker@example.com", "password": "wrong"},
+        )
+        statuses.append(r.status_code)
+    assert 429 in statuses
+
+    # 2. A second user coming from the same proxy IP (e.g. Vercel) must NOT share the first user's limit
+    other = client.post(
+        "/api/login",
+        headers={"X-Forwarded-For": "198.51.100.10"},
+        json={"email": "innocent@example.com", "password": "wrong"},
+    )
+    assert other.status_code == 400
+    auth_oidc.auth_limiter.reset()
+
+
 def test_signup_checks_existing_email_and_otp_verification(client, monkeypatch):
     monkeypatch.setenv("ALLOW_DEMO_OTP", "1")
     monkeypatch.setattr(core, "_send_otp_email", lambda *a: False)
