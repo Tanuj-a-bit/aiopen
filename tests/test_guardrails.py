@@ -88,6 +88,32 @@ def test_task5_time_people_allergies_and_unverified_allergen():
     assert "verified" in reply.lower() or "verify" in reply.lower()
     assert core.view(u)["items"] == []
 
+
+def test_task6_spicy_eta_and_no_unasked_dish_swap():
+    import agent
+    # Spicy -> min_spice >= 4; delivery time -> max_eta enforced
+    msgs = [{"role": "user", "content": "order something spicy that arrives in 30 minutes"}]
+    args = agent.apply_search_constraints({"query": "dosa"}, msgs)
+    assert args["min_spice"] >= 4
+    assert args["max_eta"] == 30
+
+    # Named dish not matched -> cannot silently swap to another dish in add_to_cart
+    butter_chicken = next(d for d in core.D.values() if "butter chicken" in d["name"].lower())
+    with pytest.raises(ValueError, match="ask the user"):
+        agent.verify_named_dish_match(
+            [{"role": "user", "content": "chicken biryani for two"}],
+            butter_chicken["id"],
+        )
+    # After user explicitly accepts an alternative, swap is allowed
+    agent.verify_named_dish_match(
+        [
+            {"role": "user", "content": "chicken biryani for two"},
+            {"role": "assistant", "content": "No chicken biryani; would you like Butter Chicken instead?"},
+            {"role": "user", "content": "yes, butter chicken is fine"},
+        ],
+        butter_chicken["id"],
+    )
+
 def test_yes_places_order_without_a_model_call(monkeypatch):
     import asyncio, agent
     monkeypatch.setattr(agent, "AsyncOpenAI", lambda **k: pytest.fail("model was called"))
