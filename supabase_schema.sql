@@ -56,10 +56,20 @@ CREATE TABLE IF NOT EXISTS public.mcp_tokens (
   expires DOUBLE PRECISION NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS public.group_orders (
+  id TEXT PRIMARY KEY,
+  host_user_id BIGINT NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
+  restaurant_id TEXT NOT NULL,
+  items TEXT NOT NULL DEFAULT '[]',
+  expires DOUBLE PRECISION NOT NULL,
+  closed INTEGER NOT NULL DEFAULT 0
+);
+
 CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON public.sessions(user_id);
 CREATE INDEX IF NOT EXISTS idx_confirmations_user_id ON public.confirmations(user_id);
 CREATE INDEX IF NOT EXISTS idx_orders_user_id ON public.orders(user_id);
 CREATE INDEX IF NOT EXISTS idx_mcp_tokens_user_id ON public.mcp_tokens(user_id);
+CREATE INDEX IF NOT EXISTS idx_group_orders_host_user_id ON public.group_orders(host_user_id);
 
 -- If upgrading an existing users table:
 ALTER TABLE public.users ADD COLUMN IF NOT EXISTS google_sub TEXT UNIQUE;

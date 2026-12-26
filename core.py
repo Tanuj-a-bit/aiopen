@@ -91,6 +91,7 @@ class _DB:
         CREATE TABLE IF NOT EXISTS confirmations(id TEXT PRIMARY KEY, user_id INTEGER, snapshot TEXT, expires REAL);
         CREATE TABLE IF NOT EXISTS orders(id TEXT PRIMARY KEY, user_id INTEGER, body TEXT, placed REAL, cancelled INTEGER DEFAULT 0);
         CREATE TABLE IF NOT EXISTS mcp_tokens(token_hash TEXT PRIMARY KEY, user_id INTEGER, kind TEXT DEFAULT 'session', expires REAL);
+        CREATE TABLE IF NOT EXISTS group_orders(id TEXT PRIMARY KEY, host_user_id INTEGER, restaurant_id TEXT, items TEXT, expires REAL, closed INTEGER DEFAULT 0);
         """)
 
     def _init_pg(self):
@@ -105,6 +106,7 @@ class _DB:
                 CREATE TABLE IF NOT EXISTS confirmations(id TEXT PRIMARY KEY, user_id INTEGER, snapshot TEXT, expires DOUBLE PRECISION);
                 CREATE TABLE IF NOT EXISTS orders(id TEXT PRIMARY KEY, user_id INTEGER, body TEXT, placed DOUBLE PRECISION, cancelled INTEGER DEFAULT 0);
                 CREATE TABLE IF NOT EXISTS mcp_tokens(token_hash TEXT PRIMARY KEY, user_id INTEGER, kind TEXT DEFAULT 'session', expires DOUBLE PRECISION);
+                CREATE TABLE IF NOT EXISTS group_orders(id TEXT PRIMARY KEY, host_user_id INTEGER, restaurant_id TEXT, items TEXT, expires DOUBLE PRECISION, closed INTEGER DEFAULT 0);
                 """)
 
     def _sb_exec(self, sql, params):
@@ -270,6 +272,20 @@ class _DB:
             return _Rows([(x["otp_hash"], x["payload"], x.get("attempts", 0), x["expires"]) for x in r.json()])
         if s == "UPDATE email_otps SET attempts=? WHERE email=?":
             self.http.patch("/email_otps", params={"email": f"eq.{params[1]}"}, json={"attempts": params[0]}).raise_for_status()
+            return _Rows([])
+        if s == "INSERT INTO group_orders(id,host_user_id,restaurant_id,items,expires,closed) VALUES(?,?,?,?,?,0)":
+            gid, huid, rid, items_s, exp = params
+            self.http.post("/group_orders", json={"id": gid, "host_user_id": huid, "restaurant_id": rid, "items": items_s, "expires": exp, "closed": 0}).raise_for_status()
+            return _Rows([])
+        if s == "SELECT host_user_id,restaurant_id,items,expires,closed FROM group_orders WHERE id=?":
+            r = self.http.get("/group_orders", params={"select": "host_user_id,restaurant_id,items,expires,closed", "id": f"eq.{params[0]}", "limit": 1})
+            r.raise_for_status()
+            return _Rows([(x["host_user_id"], x["restaurant_id"], x["items"], x["expires"], x.get("closed", 0)) for x in r.json()])
+        if s == "UPDATE group_orders SET items=? WHERE id=?":
+            self.http.patch("/group_orders", params={"id": f"eq.{params[1]}"}, json={"items": params[0]}).raise_for_status()
+            return _Rows([])
+        if s == "UPDATE group_orders SET closed=1 WHERE id=?":
+            self.http.patch("/group_orders", params={"id": f"eq.{params[0]}"}, json={"closed": 1}).raise_for_status()
             return _Rows([])
         raise NotImplementedError(f"Unsupported Supabase query: {s}")
 
@@ -1316,3 +1332,143 @@ def suggest_now(uid: int | None, city: str | None = None, timeout: float = 2.0) 
     for d in ranked:
         dishes_out.append({**d, "reason": overall_reason})
     return {"period": period, "city": target_city, "weather": weather, "reason": overall_reason, "dishes": dishes_out}
+
+
+# ---- Group orders (expiring share link, per-person diet/allergen checks, host-only checkout) ----
+def _load_group(gid: str) -> tuple[int, str, list[dict], float, int]:
+    row = db.execute("SELECT host_user_id,restaurant_id,items,expires,closed FROM group_orders WHERE id=?", (gid,)).fetchone()
+    if not row:
+        raise TwiggyError("GROUP_NOT_FOUND", "Group order not found.", "Ask the host for a valid group link.")
+    host_uid, rid, items_s, exp, closed = row
+    if time.time() > float(exp):
+        raise TwiggyError("GROUP_EXPIRED", "This group order link has expired.", "Ask the host to create a new group link.")
+    return int(host_uid), rid, json.loads(items_s or "[]"), float(exp), int(closed or 0)
+
+
+def create_group_order(uid: int, restaurant_id: str, expires_in: int = 3600) -> dict:
+    p, _ = load(uid)
+    if restaurant_id not in R:
+        raise TwiggyError("UNKNOWN_RESTAURANT", f"Unknown restaurant '{restaurant_id}'.", "Pick an open restaurant.")
+    r = R[restaurant_id]
+    if r["city"] != p["city"]:
+        raise TwiggyError("WRONG_CITY", f"{r['name']} is in {r['city']}, not {p['city']}.", f"Pick a restaurant in {p['city']}.")
+    if not is_open(r):
+        raise TwiggyError("RESTAURANT_CLOSED", f"{r['name']} is closed right now.", "Pick an open restaurant.")
+    gid = secrets.token_urlsafe(24)
+    exp = time.time() + max(60, int(expires_in))
+    with db:
+        db.execute(
+            "INSERT INTO group_orders(id,host_user_id,restaurant_id,items,expires,closed) VALUES(?,?,?,?,?,0)",
+            (gid, uid, restaurant_id, "[]", exp),
+        )
+    return get_group_order(gid, caller_uid=uid)
+
+
+def get_group_order(gid: str, caller_uid: int | None = None) -> dict:
+    host_uid, rid, items, exp, closed = _load_group(gid)
+    r = R[rid]
+    menu = [
+        {
+            "dish_id": d["id"],
+            "name": d["name"],
+            "price": d["price"],
+            "veg_type": d["veg_type"],
+            "jain_friendly": d.get("jain_friendly", False),
+            "spice_level": d.get("spice_level", 1),
+            "allergens": d["allergens"],
+            "prep_minutes": d["prep_minutes"],
+        }
+        for d in D.values() if d["restaurant_id"] == rid
+    ]
+    menu.sort(key=lambda x: x["name"])
+    # Never expose host_user_id, address, orders, or token to guests
+    return {
+        "group_id": gid,
+        "restaurant_id": rid,
+        "restaurant_name": r["name"],
+        "cuisine": r["cuisine"],
+        "city": r["city"],
+        "is_open_now": is_open(r),
+        "expires_at": exp,
+        "closed": bool(closed),
+        "is_host": bool(caller_uid is not None and caller_uid == host_uid),
+        "items": items,
+        "total": sum(int(it["price"]) * int(it["quantity"]) for it in items),
+        "menu": menu,
+    }
+
+
+def add_group_item(gid: str, member_name: str, diet: str, member_allergens: list[str] | None, dish_id: str, quantity: int = 1) -> dict:
+    name_clean = (member_name or "").strip()
+    if not name_clean:
+        raise TwiggyError("INVALID_NAME", "Enter your name before adding items.", "Provide your name.")
+    if diet not in DIETS:
+        raise TwiggyError("INVALID_DIET", f"Unknown diet '{diet}'.", f"Choose one of {sorted(DIETS)}.")
+    if isinstance(quantity, bool) or not isinstance(quantity, int) or quantity < 1 or quantity > 50:
+        raise TwiggyError("INVALID_QUANTITY", "Quantity must be an integer between 1 and 50.", "Choose a valid quantity.")
+    norm_al = sorted(allergens(member_allergens or []))
+    host_uid, rid, items, exp, closed = _load_group(gid)
+    if closed:
+        raise TwiggyError("GROUP_CLOSED", "This group order has already been placed.", "Start a new group order.")
+    if not is_open(R[rid]):
+        raise TwiggyError("RESTAURANT_CLOSED", f"{R[rid]['name']} is closed right now.", "Wait until it opens.")
+    if dish_id not in D or D[dish_id]["restaurant_id"] != rid:
+        raise TwiggyError("WRONG_RESTAURANT", "This dish does not belong to the group's restaurant.", "Pick a dish from this restaurant's menu.")
+    d = D[dish_id]
+    # Enforce THIS person's diet & allergen rules in code (missing allergen data fails closed for allergic guests)
+    if norm_al and not d.get("allergens_known", True):
+        raise TwiggyError("ALLERGEN_UNKNOWN", f"{d['name']} has incomplete allergen data.", "Choose a dish with verified allergens.")
+    person_profile = {"diet": diet, "allergens": norm_al, "city": R[rid]["city"]}
+    if err := problem(person_profile, d, ()):
+        raise TwiggyError("RULE_BLOCKED", f"{d['name']} is blocked for {name_clean}: {err}.", "Pick a safe dish for your diet and allergies.")
+    updated = False
+    for it in items:
+        if it["member_name"].lower() == name_clean.lower() and it["dish_id"] == dish_id:
+            it["quantity"] = int(it["quantity"]) + quantity
+            updated = True
+            break
+    if not updated:
+        items.append({
+            "member_name": name_clean,
+            "diet": diet,
+            "allergens": norm_al,
+            "dish_id": dish_id,
+            "name": d["name"],
+            "price": d["price"],
+            "quantity": quantity,
+        })
+    with db:
+        db.execute("UPDATE group_orders SET items=? WHERE id=?", (json.dumps(items), gid))
+    return get_group_order(gid)
+
+
+def preview_group_order(uid: int, gid: str) -> dict:
+    host_uid, rid, items, exp, closed = _load_group(gid)
+    if host_uid != uid:
+        raise PermissionError("Only the host can preview or place this group order.")
+    if closed:
+        raise TwiggyError("GROUP_CLOSED", "This group order has already been placed.", "Start a new group order.")
+    if not items:
+        raise TwiggyError("EMPTY_CART", "No items have been added to the group order yet.", "Add at least one dish first.")
+    if not is_open(R[rid]):
+        raise TwiggyError("RESTAURANT_CLOSED", f"{R[rid]['name']} is closed right now.", "Pick an open restaurant.")
+    agg: dict[str, int] = {}
+    for it in items:
+        did = it["dish_id"]
+        agg[did] = agg.get(did, 0) + int(it["quantity"])
+    p, _ = load(uid)
+    save(uid, {"items": agg, "avoid": [], "max_total": None})
+    return preview(uid)
+
+
+def place_group_order(uid: int, gid: str, confirmation_id: str) -> dict:
+    host_uid, rid, items, exp, closed = _load_group(gid)
+    if host_uid != uid:
+        raise PermissionError("Only the host can preview or place this group order.")
+    if closed:
+        raise TwiggyError("GROUP_CLOSED", "This group order has already been placed.", "Check your orders page.")
+    res = place(uid, confirmation_id)
+    if res.get("status") == "PLACED":
+        with db:
+            db.execute("UPDATE group_orders SET closed=1 WHERE id=?", (gid,))
+    return res

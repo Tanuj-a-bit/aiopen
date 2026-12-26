@@ -3,7 +3,7 @@
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
-import { ArrowLeft, Star, Clock, Flame, Plus, ShieldAlert } from "lucide-react";
+import { ArrowLeft, Star, Clock, Flame, Plus, ShieldAlert, Users } from "lucide-react";
 import { apiFetch, DishItem, RestaurantSummary } from "@/lib/api";
 import { FoodPhoto } from "@/components/FoodPhoto";
 import { useApp } from "@/components/AppProvider";
@@ -21,6 +21,24 @@ export default function RestaurantMenuPage() {
   const [addingId, setAddingId] = useState<string | null>(null);
   const [visibleDishes, setVisibleDishes] = useState<number>(DISH_PAGE_SIZE);
   const [sortBy, setSortBy] = useState<"eta_rating" | "rating_eta">("eta_rating");
+  const [startingGroup, setStartingGroup] = useState(false);
+
+  const handleStartGroup = async () => {
+    if (!restaurant || startingGroup) return;
+    setStartingGroup(true);
+    setError("");
+    try {
+      const g = await apiFetch<{ group_id: string }>("/api/group-orders", {
+        method: "POST",
+        body: JSON.stringify({ restaurant_id: id }),
+      });
+      router.push(`/group/${g.group_id}`);
+    } catch (e: any) {
+      setError(e.message || "Could not start group order.");
+    } finally {
+      setStartingGroup(false);
+    }
+  };
 
   useEffect(() => {
     if (!id) return;
@@ -117,6 +135,19 @@ export default function RestaurantMenuPage() {
                 </span>
                 <span>{restaurant.open_hours}</span>
               </div>
+              {restaurant.is_open_now && user && restaurant.city === user.city && (
+                <div className="mt-4">
+                  <button
+                    type="button"
+                    disabled={startingGroup}
+                    onClick={handleStartGroup}
+                    className="inline-flex items-center gap-2 rounded-full border border-brand/40 bg-brand-soft px-4 py-2 text-xs font-bold text-brand transition hover:bg-brand hover:text-white disabled:opacity-50"
+                  >
+                    <Users className="h-3.5 w-3.5" />
+                    {startingGroup ? "Creating group link…" : "Start Group Order"}
+                  </button>
+                </div>
+              )}
             </div>
           </div>
 

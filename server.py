@@ -446,6 +446,65 @@ async def suggestions(request: Request):
     return core.suggest_now(u, city=city)
 
 
+@app.post("/api/group-orders")
+async def create_group(request: Request):
+    try:
+        u = req_uid(request)
+        b = await request.json()
+        res = core.create_group_order(u, b["restaurant_id"], int(b.get("expires_in", 3600)))
+        return {**res, "share_path": f"/group/{res['group_id']}"}
+    except _HANDLED as e:
+        return _handle_err(e)
+
+
+@app.get("/api/group-orders/{gid}")
+async def get_group(gid: str, request: Request):
+    u = None
+    try:
+        u = req_uid(request)
+    except PermissionError:
+        u = None
+    try:
+        return core.get_group_order(gid, caller_uid=u)
+    except _HANDLED as e:
+        return _handle_err(e)
+
+
+@app.post("/api/group-orders/{gid}/items")
+async def add_group_item_route(gid: str, request: Request):
+    try:
+        b = await request.json()
+        return core.add_group_item(
+            gid,
+            member_name=b.get("member_name", ""),
+            diet=b.get("diet", "nonveg"),
+            member_allergens=b.get("allergens") or [],
+            dish_id=b["dish_id"],
+            quantity=b.get("quantity", 1),
+        )
+    except _HANDLED as e:
+        return _handle_err(e)
+
+
+@app.post("/api/group-orders/{gid}/preview")
+async def preview_group_route(gid: str, request: Request):
+    try:
+        u = req_uid(request)
+        return core.preview_group_order(u, gid)
+    except _HANDLED as e:
+        return _handle_err(e)
+
+
+@app.post("/api/group-orders/{gid}/place")
+async def place_group_route(gid: str, request: Request):
+    try:
+        u = req_uid(request)
+        b = await request.json()
+        return core.place_group_order(u, gid, b.get("confirmation_id", ""))
+    except _HANDLED as e:
+        return _handle_err(e)
+
+
 @app.get("/api/dishes")
 async def dishes(request: Request):
     try:
