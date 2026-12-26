@@ -113,6 +113,17 @@ def test_task6_spicy_eta_and_no_unasked_dish_swap():
         ],
         butter_chicken["id"],
     )
+    # Works on later turns too, and for any catalog dish (not just a hardcoded list)
+    idli = next(d for d in core.D.values() if "idli" in d["name"].lower())
+    with pytest.raises(ValueError, match="ask the user"):
+        agent.verify_named_dish_match(
+            [
+                {"role": "user", "content": "hi"},
+                {"role": "assistant", "content": "Hello! What would you like to order?"},
+                {"role": "user", "content": "get me rava upma"},
+            ],
+            idli["id"],
+        )
 
 def test_yes_places_order_without_a_model_call(monkeypatch):
     import asyncio, agent

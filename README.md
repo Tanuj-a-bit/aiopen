@@ -14,7 +14,7 @@ AI food-ordering commerce backend, remote Streamable HTTP **MCP server** (`/mcp`
 ## Test Login (Demo Account)
 
 1. Open https://aiopen-mu.vercel.app/login.
-2. Click **Quick Demo User** (calls `POST /api/auth/demo`) to sign in immediately with a fresh vegetarian Bengaluru profile (`allergens: ["peanut"]`, `budget: ₹500`).
+2. Click **Try instant demo account** (calls `POST /api/auth/demo`) to sign in immediately with a fresh vegetarian Bengaluru profile (`allergens: ["peanut"]`, `budget: ₹500`).
 3. Or create an account via email + 6-digit OTP (`/api/signup/send-otp` → `/api/signup/verify-otp`) or **Continue with Google** (OIDC PKCE, `openid email profile` only).
 
 ## Getting a Test Token (MCP & API)
@@ -63,7 +63,7 @@ All 8 tools expose typed Pydantic input and output schemas:
 | **G1** Streaming + Tool Trace | Done | True token-by-token SSE streaming with expandable tool-call pills |
 | **G2** Preference Memory | Done | Suggests safe, currently open `usual_order` items from past orders |
 | **G3** Live Chat Order Tracking | Done | `/api/orders/{order_id}/stream` SSE status updates inside the Genie panel |
-| **Bonus** Voice & Hinglish | Done | Web Speech API voice input + Hinglish budget/allergy extraction (`bina`, `nahi chahiye`, `ke andar`) |
+| **Bonus** Voice & Hinglish | Done | Web Speech API speech-in (`SpeechRecognition`) & speech-out (`speechSynthesis` with mute toggle) + Hinglish budget/allergy extraction (`bina`, `nahi chahiye`, `ke andar`) |
 
 ## Tests & Evals
 
@@ -87,4 +87,5 @@ python3 eval.py --limit 25 --base-url https://aiopen-gwnx.onrender.com
 
 ## AI Usage Log
 
-*Pending confirmation from author on exact AI tools/models used during development.*
+- **Antigravity AI coding assistant**: Used to scaffold and iterate on the FastAPI commerce backend, Streamable HTTP MCP server, LangGraph agent, Next.js frontend, security hardening, and automated pytest/MCP SDK test suites.
+- **Groq (`openai/gpt-oss-120b`)**: Runtime LLM for Genie tool-calling chat and 25-intent `eval.py` benchmarks.

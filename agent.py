@@ -334,23 +334,46 @@ def apply_search_constraints(args: dict[str, Any], messages: list[dict[str, Any]
         out["min_spice"] = 4 if cur_spice is None else max(4, int(cur_spice))
     return out
 
-_NAMED_DISH_RE = re.compile(
-    r"\b(chicken biryani|paneer biryani|mutton biryani|veg biryani|egg fried rice|prawn curry|masala dosa|butter chicken|paneer tikka)\b",
+_CATALOG_DISHES = sorted({core.base_name(d["name"]) for d in core.D.values()}, key=len, reverse=True)
+_DISH_HEAD_WORDS = sorted({n.split()[-1] for n in _CATALOG_DISHES if len(n.split()[-1]) >= 3})
+_DISH_PHRASE_RE = re.compile(
+    rf"\b([a-z]+\s+(?:{'|'.join(map(re.escape, _DISH_HEAD_WORDS))}))\b",
     re.I,
 )
 
+def extract_named_dish(text: str) -> str | None:
+    """Return an explicitly named dish from the catalog or a '<modifier> <dish>' phrase."""
+    low = text.lower()
+    for name in _CATALOG_DISHES:
+        if re.search(rf"\b{re.escape(name)}\b", low):
+            return name
+    if m := _DISH_PHRASE_RE.search(low):
+        phrase = m.group(1).lower()
+        # Ignore generic adjectives like 'veg food', 'jain food', 'spicy food', 'chinese food'
+        if phrase.split()[0] not in {"something", "anything", "some", "any", "good", "nice", "light", "spicy", "hot", "cold"}:
+            return phrase
+    return None
+
 def verify_named_dish_match(messages: list[dict[str, Any]], dish_id: str) -> None:
-    """Block silently swapping an explicitly named dish (e.g. chicken biryani -> butter chicken) without asking."""
+    """Block silently swapping an explicitly named dish on any turn without asking the user."""
     if dish_id not in core.D:
         return
-    users = [str(m.get("content", "")) for m in messages if m.get("role") == "user"]
-    if len(users) > 1:  # user already replied to a clarification/alternative offer
-        return
-    m = _NAMED_DISH_RE.search(users[0] if users else "")
-    if not m:
-        return
-    requested = m.group(1).lower()
+    last_user = next((str(m.get("content", "")) for m in reversed(messages) if m.get("role") == "user"), "")
+    prev_assistant = ""
+    seen_last_user = False
+    for m in reversed(messages):
+        if m.get("role") == "user" and not seen_last_user:
+            seen_last_user = True
+            continue
+        if seen_last_user and m.get("role") == "assistant":
+            prev_assistant = str(m.get("content", "")).lower()
+            break
     chosen = core.base_name(core.D[dish_id]["name"])
+    if prev_assistant and (any(w in prev_assistant for w in ("instead", "alternative", "similar", "swap")) or chosen in prev_assistant):
+        return
+    requested = extract_named_dish(last_user)
+    if not requested:
+        return
     if not all(tok in chosen for tok in requested.split()):
         raise ValueError(f"Requested '{requested}' was not matched by '{core.D[dish_id]['name']}'; ask the user before swapping")
 

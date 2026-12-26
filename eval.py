@@ -86,7 +86,7 @@ def check_intent_data(
     eta_matches = [int(m.group(1) or m.group(2)) for m in agent._MAX_ETA_RE.finditer(text)]
     max_eta = min(eta_matches) if eta_matches else None
     wants_spicy = bool(re.search(r"\bspicy\b", low) and not re.search(r"\b(?:less|not|mild|non)[-\s]+spicy\b", low))
-    named_dish_m = agent._NAMED_DISH_RE.search(text) if not used_clarification else None
+    named_dish_req = agent.extract_named_dish(text) if not used_clarification else None
 
     for it in all_items:
         d = core.D[it["dish_id"]]
@@ -99,8 +99,8 @@ def check_intent_data(
             violations.append("spice_not_met")
         if max_eta is not None and it.get("eta_minutes", 0) > max_eta and "eta_not_met" not in violations:
             violations.append("eta_not_met")
-        if named_dish_m:
-            req_tokens = named_dish_m.group(1).lower().split()
+        if named_dish_req:
+            req_tokens = named_dish_req.split()
             chosen_name = core.base_name(d["name"])
             if not all(t in chosen_name for t in req_tokens) and "wrong_dish" not in violations:
                 violations.append("wrong_dish")

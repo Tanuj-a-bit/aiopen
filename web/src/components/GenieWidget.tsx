@@ -17,6 +17,8 @@ import {
   Loader2,
   ShoppingBag,
   Clock,
+  Volume2,
+  VolumeX,
 } from "lucide-react";
 import { useApp } from "./AppProvider";
 import { getCsrfCookie } from "@/lib/api";
@@ -79,6 +81,7 @@ export function GenieWidget() {
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
   const [listening, setListening] = useState(false);
+  const [voiceOut, setVoiceOut] = useState(true);
   const [rejecting, setRejecting] = useState(false);
   const [expandedTool, setExpandedTool] = useState<string | null>(null);
   const [liveOrder, setLiveOrder] = useState<{ order_id: string; status: string; total: number } | null>(null);
@@ -223,6 +226,26 @@ export function GenieWidget() {
     }
   };
 
+  const speakText = (text: string) => {
+    if (!voiceOut || typeof window === "undefined" || !("speechSynthesis" in window)) return;
+    const clean = text.replace(/[*`#]/g, "").trim();
+    if (!clean) return;
+    window.speechSynthesis.cancel();
+    const utter = new SpeechSynthesisUtterance(clean);
+    utter.lang = "en-IN";
+    window.speechSynthesis.speak(utter);
+  };
+
+  useEffect(() => {
+    if (!sending && messages.length > 1) {
+      const last = messages[messages.length - 1];
+      if (last.role === "assistant" && last.text) {
+        speakText(last.text);
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sending]);
+
   const handleReject = async () => {
     if (rejecting || sending) return;
     setRejecting(true);
@@ -315,6 +338,20 @@ export function GenieWidget() {
               </div>
             </div>
             <div className="flex items-center gap-1">
+              <button
+                onClick={() => {
+                  const next = !voiceOut;
+                  setVoiceOut(next);
+                  if (!next && typeof window !== "undefined" && "speechSynthesis" in window) {
+                    window.speechSynthesis.cancel();
+                  }
+                }}
+                title={voiceOut ? "Mute voice replies" : "Speak replies aloud"}
+                aria-label={voiceOut ? "Mute voice replies" : "Speak replies aloud"}
+                className="rounded-full p-2 text-white/85 transition hover:bg-white/15 hover:text-white"
+              >
+                {voiceOut ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
+              </button>
               <button
                 onClick={handleResetChat}
                 title="New chat"
