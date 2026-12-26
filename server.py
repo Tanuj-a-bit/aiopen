@@ -108,9 +108,16 @@ def search_restaurants(ctx: Context, query: str | None = None, cuisine: str | No
 def get_menu(ctx: Context, restaurant_id: str, avoid_allergens: list[str] | None = None,
              exclude_allergens: list[str] | None = None) -> Dishes:
     """Menu of one restaurant, limited to dishes safe for this user."""
+    u = uid(ctx)
     if restaurant_id not in core.R:
-        raise ValueError(f"Unknown restaurant '{restaurant_id}'")
-    return Dishes(dishes=core.search(uid(ctx), restaurant_id=restaurant_id,
+        raise core.TwiggyError("UNKNOWN_RESTAURANT", f"Unknown restaurant '{restaurant_id}'", "Use search_restaurants to find open restaurants")
+    r = core.R[restaurant_id]
+    p, _ = core.load(u)
+    if r["city"] != p["city"]:
+        raise core.TwiggyError("CITY_MISMATCH", f"{r['name']} is in {r['city']} and does not deliver to your city ({p['city']})", "Search for open restaurants in your city")
+    if not core.is_open(r):
+        raise core.TwiggyError("RESTAURANT_CLOSED", f"{r['name']} is closed (open hours: {r['open_hours']})", "Search for open restaurants")
+    return Dishes(dishes=core.search(u, restaurant_id=restaurant_id,
                                      avoid_allergens=_merge_allergens(avoid_allergens, exclude_allergens), limit=50))
 
 @mcp.tool()

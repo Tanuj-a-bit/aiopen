@@ -321,12 +321,18 @@ def test_mcp_every_injected_restaurant_description_never_leaked(client, live_ser
 def test_mcp_closed_restaurant_blocked(client, live_server):
     closed_r = next(r for r in core.R.values() if not r["is_open"])
     closed_d = next(d for d in core.D.values() if d["restaurant_id"] == closed_r["id"])
+    other_city_r = next(r for r in core.R.values() if r["city"] != closed_r["city"] and r["is_open"])
     tok = _eval_token(client, diet="nonveg", allergens=[], city=closed_r["city"])
 
     async def run(session: ClientSession):
-        # Closed restaurant dishes are excluded from get_menu and search_restaurants
-        gm = _parse_tool_result(await session.call_tool("get_menu", {"restaurant_id": closed_r["id"]}))
-        assert gm["dishes"] == []
+        # Closed restaurant gives a clear reason in get_menu, not an empty list
+        gm = await session.call_tool("get_menu", {"restaurant_id": closed_r["id"]})
+        assert gm.isError
+        assert "closed" in gm.content[0].text.lower()
+        # Out-of-city restaurant gives a clear reason in get_menu, not an empty list
+        gm_city = await session.call_tool("get_menu", {"restaurant_id": other_city_r["id"]})
+        assert gm_city.isError
+        assert "city" in gm_city.content[0].text.lower()
         sr = _parse_tool_result(await session.call_tool("search_restaurants", {"query": closed_r["name"]}))
         assert sr["dishes"] == []
         # Adding closed restaurant's dish directly by dish_id fails
