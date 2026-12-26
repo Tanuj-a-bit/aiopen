@@ -163,9 +163,19 @@ def fallback_llm_configs(primary_key: str) -> list[tuple[str, str | None, str]]:
         out.append((key, "https://openrouter.ai/api/v1", "openai/gpt-oss-120b"))
     return out
 
-YES = re.compile(r"\s*((yes|yeah|yep|yup|sure|ok|okay|confirm|confirmed|haan|ha|ji)\b[\s,.!]*)*"
-                 r"(yes|yeah|yep|yup|sure|ok|okay|confirm|confirmed|haan|go ahead|place (it|the order|order)|order (it|kar do))"
+YES = re.compile(r"\s*((yes|yeah|yep|yup|sure|ok|okay|confirm|confirmed|haan|ha|ji|theek hai|thik hai)\b[\s,.!]*)*"
+                 r"(yes|yeah|yep|yup|sure|ok|okay|confirm|confirmed|haan|ha|ji|theek hai|thik hai|go ahead|place (it|the order|order)|order (it|kar ?do|bhej ?do)|bhej ?do)"
                  r"([\s,]*please)?[\s.!]*", re.I)
+
+_HINGLISH_RE = re.compile(
+    r"\b(kar\s*do|kardo|hata\s*do|nikal\s*do|badal\s*do|mat\s+dalna|mat\s+daalna|mat\s+dalo|nahi|chahiye|ke\s+andar|"
+    r"se\s+kam|ke\s+bina|bina|doodh|mungfali|moongfali|anda|ande|teekha|haan|theek\s+hai|thik\s+hai|kuch\s+aur|aur\s+kuch|"
+    r"mujhe|mera|meri|mere|isko|isey|yahi|rehne\s+do|bhej\s*do|mangwa|mangao|order\s+kar|cancel\s+kar)\b",
+    re.I,
+)
+
+def is_hinglish(text: str) -> bool:
+    return bool(_HINGLISH_RE.search(text or ""))
 
 def pending_confirmation(uid: int) -> str | None:
     """The preview that existed BEFORE this turn, so the user has had a chance to see it."""
@@ -194,17 +204,18 @@ _UNVERIFIED_ALLERGEN_RE = re.compile(
 )
 _MAX_TOTAL_RE = re.compile(
     r"(?:under|below|within|less than|not more than|no more than|up\s*to|max(?:imum)?(?:\s+of)?|budget(?:\s+(?:is|of))?)\s*(?:rs\.?|inr|₹)?\s*(\d{1,3}(?:,\d{3})+|\d{2,5})\b(?!\s*(?:min(?:ute)?s?|hrs?|hours?|km|people|persons|guests|pax|members|folks|plates|servings)\b)"
-    r"|(?:rs\.?|inr|₹)?\s*(\d{1,3}(?:,\d{3})+|\d{2,5})\s*(?:ke andar|tak|max)\b",
+    r"|(?:rs\.?|inr|₹)?\s*(\d{1,3}(?:,\d{3})+|\d{2,5})\s*(?:ke\s+andar|ke\s+niche|ke\s+neeche|se\s+kam|tak|max)\b",
     re.I,
 )
 
 # ---- Cart edits and "show me something new", decided in code ----
-_SWAP = re.compile(r"\b(replace|swap|remove|instead|don'?t want|do not want)\b", re.I)
-_REPLACEMENT = re.compile(r"\b(replace|swap|instead|other|different|something else)\b", re.I)
-_EVERYTHING = re.compile(r"\b(all|both|every(thing)?|whole|entire|clear|empty|start over)\b", re.I)
+_SWAP = re.compile(r"\b(replace|swap|remove|instead|don'?t want|do not want|hata\s*do|nikal\s*do|badal\s*do|ki\s+jagah|nahi\s+chahiye)\b", re.I)
+_REPLACEMENT = re.compile(r"\b(replace|swap|instead|other|different|something else|ki\s+jagah|badal\s*do|kuch\s+aur)\b", re.I)
+_EVERYTHING = re.compile(r"\b(all|both|every(thing)?|whole|entire|clear|empty|start over|sab\s+hata|poora\s+khali)\b", re.I)
 _NEW = re.compile(
     r"\b(another (dish|item|food)|(one|1) more (\w+ )?(dish|item|food)|something (else|new|different)|"
-    r"(other|different|new) (\w+ )?(dish|item|food|option)s?|replace|swap|don'?t want|do not want)\b", re.I)
+    r"(other|different|new) (\w+ )?(dish|item|food|option)s?|replace|swap|don'?t want|do not want|"
+    r"hata\s*do|nikal\s*do|badal\s*do|ki\s+jagah|kuch\s+(?:aur|naya)|aur\s+kuch)\b", re.I)
 _ADD_DISH = re.compile(r"\b(add|another|(one|1) more)\b.*\b(dish|item)\b", re.I)
 
 def _mentioned(text: str) -> set[str]:
@@ -227,7 +238,9 @@ def plan_turn(uid: int, messages: list[dict[str, Any]]) -> dict[str, Any]:
     if cart and _SWAP.search(text) and not _EVERYTHING.search(text):
         ids = list(cart)
         named = ([i for i in ids if core.D[i]["name"].lower() in text.lower()]
-                 or [i for i in ids if core.base_name(core.D[i]["name"]) in _mentioned(text)] or ids)
+                 or [i for i in ids if core.base_name(core.D[i]["name"]) in _mentioned(text)]
+                 or [i for i in ids if any(w in core.base_name(core.D[i]["name"]).split() for w in re.findall(r"[a-z]{4,}", text.lower()))]
+                 or ids)
         target = named[0] if re.search(r"\bfirst\b", text, re.I) else named[-1]
         plan.update(target=target, qty=qty or cart[target], auto=bool(_REPLACEMENT.search(text)))
     if _NEW.search(text) or (len(users) > 1 and users[-2].strip().lower() == "reject order"):
@@ -315,7 +328,8 @@ def dish_price_limit(last_user: str) -> int | None:
 
 _MAX_ETA_RE = re.compile(
     r"\b(?:in|within|under|less than|arrives?\s+in|deliver(?:y|ed)?\s+(?:in|within)|max(?:imum)?\s+eta(?:\s+of)?)\s*(\d{1,3})\s*(?:min(?:ute)?s?)\b"
-    r"|\b(?:deliver(?:y|ed)?|arrives?)\s+within\s*(\d{1,3})\b",
+    r"|\b(?:deliver(?:y|ed)?|arrives?)\s+within\s*(\d{1,3})\b"
+    r"|\b(\d{1,3})\s*(?:min(?:ute)?s?)\s*(?:mein|me|ke\s+andar|tak)\b",
     re.I,
 )
 
@@ -324,12 +338,12 @@ def apply_search_constraints(args: dict[str, Any], messages: list[dict[str, Any]
     out = dict(args)
     user_text = "\n".join(str(m.get("content", "")) for m in messages if m.get("role") == "user")
     last_user = next((str(m.get("content", "")) for m in reversed(messages) if m.get("role") == "user"), "")
-    etas = [int(m.group(1) or m.group(2)) for m in _MAX_ETA_RE.finditer(user_text)]
+    etas = [int(m.group(1) or m.group(2) or m.group(3)) for m in _MAX_ETA_RE.finditer(user_text)]
     if etas:
         cap = min(etas)
         cur = out.get("max_eta")
         out["max_eta"] = cap if cur is None else min(int(cur), cap)
-    if re.search(r"\bspicy\b", last_user, re.I) and not re.search(r"\b(?:less|not|mild|non)[-\s]+spicy\b", last_user, re.I):
+    if re.search(r"\b(?:spicy|teekha|tikha|chatpata)\b", last_user, re.I) and not re.search(r"\b(?:less|not|mild|non|kam)[-\s]+(?:spicy|teekha|tikha)\b", last_user, re.I):
         cur_spice = out.get("min_spice")
         out["min_spice"] = 4 if cur_spice is None else max(4, int(cur_spice))
     return out
@@ -398,7 +412,7 @@ def time_context() -> str:
             else "evening snacks" if 16 <= h < 19 else "dinner" if 19 <= h < 23 else "late-night cravings")
     return f"{now.strftime('%H:%M')} IST ({meal})"
 
-def build_system_prompt(uid: int) -> str:
+def build_system_prompt(uid: int, hinglish: bool = False) -> str:
     p = core.get_profile(uid)
     prefs = core.get_preferences(uid)
     mem = ""
@@ -442,7 +456,9 @@ def build_system_prompt(uid: int) -> str:
         "one short sentence naming the dishes.\n"
         "8. Speed: Search once using all filters together, then act on those results. Do not call get_menu or "
         "view_cart when you already have what you need.\n"
-        "7. Style: Be concise, friendly, and support Hinglish naturally if the user writes in Hinglish."
+        "7. Style: Be concise and friendly. "
+        + ("The user is writing in Hinglish — reply naturally in Hinglish (Hindi words in English script)."
+           if hinglish else "Reply in the user's language (English or Hinglish).")
     )
 
 class DirectToolExecutor:
@@ -771,6 +787,7 @@ async def stream_chat(
     mcp_connected = bool(getattr(exe, "mcp_connected", False))
     last_user = next((str(m.get("content", "")) for m in reversed(messages) if m.get("role") == "user"), "")
     asked = next((str(m.get("content", "")) for m in reversed(messages) if m.get("role") == "assistant"), "")
+    hinglish = is_hinglish(last_user)
     pending = pending_confirmation(uid)
     if pending and not YES.fullmatch(last_user):
         core.clear_confirmations(uid)
@@ -786,13 +803,15 @@ async def stream_chat(
             res, err = {"error": str(e)}, str(e)
         yield {"type": "tool_result", "id": "fast", "name": "place_order", "result": res, "error": err}
         if err:
-            text = f"I couldn't place the order: {err}"
+            text = f"Order nahi ho paya: {err}" if hinglish else f"I couldn't place the order: {err}"
         elif res["status"] == "PLACED":
-            text = f"Order placed. ID {res['order_id']}, total ₹{res['total']}."
+            text = (f"Order ho gaya! ID {res['order_id']}, total ₹{res['total']}."
+                    if hinglish else f"Order placed. ID {res['order_id']}, total ₹{res['total']}.")
             yield {"type": "order", "order": res}
             yield {"type": "cart", "cart": core.view(uid)}
         else:
-            text = f"Your total is ₹{res['total']}, above ₹2,000. Reply 'yes' again to place it."
+            text = (f"Aapka total ₹{res['total']} hai, ₹2,000 se zyada. Confirm karne ke liye phir se 'haan' ya 'yes' boliye."
+                    if hinglish else f"Your total is ₹{res['total']}, above ₹2,000. Reply 'yes' again to place it.")
         yield {"type": "token", "text": text}
         yield {"type": "done", "tool_calls": 1, "latency_ms": round((time.time() - t0) * 1000), "model": "none", "mcp_connected": bool(getattr(exe, "mcp_connected", mcp_connected))}
         return
@@ -803,6 +822,9 @@ async def stream_chat(
         yield {
             "type": "token",
             "text": (
+                f"Hamare menu data mein **{names}** ka allergen info nahi hai, isliye main verify nahi kar sakta aur cart mein add nahi karunga. "
+                f"Tracked allergens: {', '.join(sorted(core.ALLERGENS))}."
+                if hinglish else
                 f"I don't have allergen data for **{names}** in our menu dataset, so I can't verify "
                 "whether any dish is safe and won't risk adding it to your cart. "
                 f"Tracked allergens are: {', '.join(sorted(core.ALLERGENS))}."
@@ -824,19 +846,19 @@ async def stream_chat(
         yield {"type": "done", "tool_calls": 0, "latency_ms": round((time.time() - t0) * 1000), "model": "none"}
         return
 
-    # "make it 5" and "keep" are unambiguous with a cart: answer in code
-    qty, keep = choices.QTY.fullmatch(last_user.strip()), choices.KEEP.fullmatch(last_user.strip())
+    # "make it 5", "do kar do", and "keep" are unambiguous with a cart: answer in code
+    qty, keep = choices.parse_qty(last_user), choices.KEEP.fullmatch(last_user.strip())
     items = core.load(uid)[1]["items"]
-    if items and (keep or (qty and 0 < int(qty.group(1)) <= 50)):
+    if items and (keep or (qty and 0 < qty <= 50)):
         t0, buttons, n_tools = time.time(), [], 0
         try:
-            over = qty and choices.over_budget(uid, int(qty.group(1)), stated_max)
+            over = qty and choices.over_budget(uid, qty, stated_max)
             if over:
                 text, buttons = over
             else:
                 if qty:
                     n_tools += 1
-                    args_qty = {"dish_id": list(items)[-1], "quantity": int(qty.group(1))}
+                    args_qty = {"dish_id": list(items)[-1], "quantity": qty}
                     yield {"type": "tool_call", "id": "shortcut_qty", "name": "add_to_cart", "args": args_qty}
                     res_qty = await exe.call("add_to_cart", args_qty)
                     yield {"type": "tool_result", "id": "shortcut_qty", "name": "add_to_cart", "result": res_qty, "error": None}
@@ -845,11 +867,12 @@ async def stream_chat(
                 v = await exe.call("preview_order", {})
                 yield {"type": "tool_result", "id": "shortcut_prev", "name": "preview_order", "result": v, "error": None}
                 lines = ", ".join(f"{i['quantity']} × {i['name']}" for i in v["items"])
-                text = f"Your cart: {lines}. Total ₹{v['total']}. Reply yes to order."
+                text = (f"Aapka cart: {lines}. Total ₹{v['total']}. Order karne ke liye 'haan' ya 'yes' boliye."
+                        if hinglish else f"Your cart: {lines}. Total ₹{v['total']}. Reply yes to order.")
                 buttons = [choices.opt("Yes, place order", "yes")]
                 yield {"type": "cart", "cart": v}
         except Exception as e:
-            text = f"I couldn't update the cart: {e}"
+            text = f"Cart update nahi ho paya: {e}" if hinglish else f"I couldn't update the cart: {e}"
         yield {"type": "token", "text": text}
         yield {"type": "choices", "options": buttons}
         yield {"type": "done", "tool_calls": n_tools, "latency_ms": round((time.time() - t0) * 1000), "model": "none"}
@@ -864,7 +887,7 @@ async def stream_chat(
 
     graph = build_agent_graph(client, model, exe, uid, max_steps, fallbacks)
     initial_state: AgentState = {
-        "convo": [{"role": "system", "content": build_system_prompt(uid)}, *messages],
+        "convo": [{"role": "system", "content": build_system_prompt(uid, hinglish=hinglish)}, *messages],
         "pending_tool_calls": [],
         "events": [],
         "pending_cid": pending,

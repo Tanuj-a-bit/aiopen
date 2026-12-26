@@ -2,10 +2,21 @@
 import re
 import core
 
-LIFT = re.compile(r"\b(no (budget|price)( limit)?|any (price|budget)|budget (is fine|doesn'?t matter)|no limit)\b", re.I)
-FINE = re.compile(r"\b(it'?s (fine|ok(ay)?)|its (fine|ok(ay)?)|that'?s (fine|ok(ay)?))\b", re.I)
+LIFT = re.compile(r"\b(no (budget|price)( limit)?|any (price|budget)|budget (is fine|doesn'?t matter)|no limit|koi limit nahi)\b", re.I)
+FINE = re.compile(r"\b(it'?s (fine|ok(ay)?)|its (fine|ok(ay)?)|that'?s (fine|ok(ay)?)|theek hai|thik hai|chalega)\b", re.I)
+_HI_NUM = {"ek": 1, "do": 2, "teen": 3, "char": 4, "chaar": 4, "paanch": 5, "panch": 5, "chhe": 6, "saat": 7, "aath": 8, "nau": 9, "das": 10}
 QTY = re.compile(r"(?:(?:it'?s? ?(?:fine|ok(?:ay)?)|no budget(?: limit)?)[\s,]*)?(?:make|change) (?:it )?(?:to )?(\d{1,2})[\s.!]*", re.I)
-KEEP = re.compile(r"keep( it| (my |the )?(current )?(cart|one))?[\s.!]*", re.I)
+_HI_QTY = re.compile(r"(?:isko\s+|isey\s+|quantity\s+)?(\d{1,2}|ek|do|teen|cha?ar|paa?nch|chhe|saat|aath|nau|das)\s+(?:kar\s*do|kardo|kar\s*dena|banao)[\s.!]*", re.I)
+KEEP = re.compile(r"(?:keep( it| (my |the )?(current )?(cart|one))?|yahi\s+(?:rakh|rehne)\s*do)[\s.!]*", re.I)
+
+def parse_qty(text: str) -> int | None:
+    s = text.strip()
+    if m := QTY.fullmatch(s):
+        return int(m.group(1))
+    if m := _HI_QTY.fullmatch(s):
+        raw = m.group(1).lower()
+        return _HI_NUM.get(raw) or (int(raw) if raw.isdigit() else None)
+    return None
 
 def opt(label, send):
     return {"label": label, "send": send}
