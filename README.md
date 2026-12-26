@@ -1,38 +1,39 @@
 # Twiggy Genie
 
-AI food-ordering commerce backend, remote Streamable HTTP **MCP server** (`/mcp`), and **Genie** streaming web agent.
+AI food-ordering commerce backend, remote Streamable HTTP **MCP server** (`/mcp`), and **Genie** streaming web agent across 6 Indian cities (120 restaurants, 3,000 dishes).
 
-## Live Links (Render)
+## Live Links
 
-- **Live App & API**: https://aiopen-gwnx.onrender.com
-- **Health Check**: https://aiopen-gwnx.onrender.com/api/health
-- **MCP Endpoint**: `https://aiopen-gwnx.onrender.com/mcp` (Streamable HTTP, `Authorization: Bearer <token>`)
+- **Live Web App (Vercel)**: https://aiopen-mu.vercel.app
+- **Live Backend API (Render)**: https://aiopen-gwnx.onrender.com
+- **Health Check**: https://aiopen-mu.vercel.app/api/health · https://aiopen-gwnx.onrender.com/api/health
+- **MCP Endpoint (Streamable HTTP)**:
+  - `https://aiopen-mu.vercel.app/mcp`
+  - `https://aiopen-gwnx.onrender.com/mcp`
 
-## Tech Stack
+## Test Login (Demo Account)
 
-- **Frontend**: **Next.js 15** (App Router, React 18, Tailwind CSS) in `web/` — landing page, restaurant menu, cart, live order tracking, profile/onboarding, login, and persistent floating **Ask Genie** chat widget
-- **Backend**: Python **FastAPI** + official MCP Python SDK (`mcp>=1.12,<2`)
-- **Database**: **Supabase** (`SUPABASE_URL` + `SUPABASE_SECRET_KEY`, schema in `supabase_schema.sql`) or **Postgres** (`DATABASE_URL` via `psycopg2-binary`), with SQLite `:memory:` strictly for `pytest`
-- **Agent**: **LangGraph** (`StateGraph`) calling Twiggy's own `/mcp` endpoint with code-enforced guardrails & confirmation gates
-- **Auth & Security**: Google Sign-In (OIDC Authorization Code + PKCE, scopes `openid email profile` only), `sub`-based identity (no auto-link), HttpOnly/Secure/SameSite=Lax server-side sessions, CSRF double-submit protection, login rate limiting, and security headers
-- **LLM**: Groq (`openai/gpt-oss-120b` with multi-key rotation via `GROQ_API_KEYS`), Gemini (`gemini-3.5-flash-lite`), OpenRouter, or OpenAI
+1. Open https://aiopen-mu.vercel.app/login.
+2. Click **Quick Demo User** (calls `POST /api/auth/demo`) to sign in immediately with a fresh vegetarian Bengaluru profile (`allergens: ["peanut"]`, `budget: ₹500`).
+3. Or create an account via email + 6-digit OTP (`/api/signup/send-otp` → `/api/signup/verify-otp`) or **Continue with Google** (OIDC PKCE, `openid email profile` only).
 
 ## Getting a Test Token (MCP & API)
 
 ```bash
-curl -X POST https://aiopen-gwnx.onrender.com/api/eval/token \
+curl -X POST https://aiopen-mu.vercel.app/api/eval/token \
   -H "Content-Type: application/json" \
   -d '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}'
 ```
 
-Returns `{"token": "..."}` (valid for 30 days by default via `MCP_TOKEN_TTL_SECONDS`).
+Returns `{"token": "..."}` (valid for 30 days by default via `MCP_TOKEN_TTL_SECONDS`). Also works directly against `https://aiopen-gwnx.onrender.com/api/eval/token`.
 
-## Connecting an MCP Client
+## MCP Inspector Setup
 
-- **Transport**: Streamable HTTP
-- **URL**: `https://aiopen-gwnx.onrender.com/mcp`
-- **Header**: `Authorization: Bearer <token>`
-- **MCP Inspector**: `npx @modelcontextprotocol/inspector` → choose **Streamable HTTP** → enter `https://aiopen-gwnx.onrender.com/mcp` and `Authorization: Bearer <token>`
+1. Run `npx @modelcontextprotocol/inspector`.
+2. Set **Transport Type** to **Streamable HTTP**.
+3. Set **URL** to `https://aiopen-mu.vercel.app/mcp` (or `https://aiopen-gwnx.onrender.com/mcp`).
+4. Add header `Authorization: Bearer <token>` and click **Connect**.
+5. Call `tools/list` and test `search_restaurants` → `add_to_cart` → `preview_order` → `place_order` → `track_order`.
 
 ## Exposed MCP Tools
 
@@ -40,40 +41,50 @@ All 8 tools expose typed Pydantic input and output schemas:
 
 | Tool | Purpose |
 |---|---|
-| `search_restaurants` | Search open restaurants' safe dishes (filters: `query`, `cuisine`, `max_price`, `min_rating`, `max_eta`, `min_spice`, `max_spice`, `veg_only`, `avoid_allergens` / `exclude_allergens`, `exclude_names`); returns `reason` per dish and `relax_suggestions` when empty |
-| `get_menu` | Menu of one restaurant (`restaurant_id`), filtered for the user's diet, allergens, and open status |
-| `add_to_cart` | Set a dish's quantity (`0` removes), enforce `avoid_allergens` / `exclude_allergens` and `max_total`, invalidate prior `confirmation_id`s |
+| `search_restaurants` | Search open restaurants' safe dishes (`query`, `cuisine`, `max_price`, `min_rating`, `max_eta`, `min_spice`, `max_spice`, `veg_only`, `avoid_allergens` / `exclude_allergens`, `exclude_names`); returns `reason` per dish and `relax_suggestions` when empty |
+| `get_menu` | Menu of one restaurant (`restaurant_id`), returning clear errors (`RESTAURANT_CLOSED`, `CITY_MISMATCH`, `UNKNOWN_RESTAURANT`) instead of empty lists when unavailable |
+| `add_to_cart` | Set dish quantity (`0` removes), persist request-level `avoid_allergens` / `exclude_allergens` and `max_total`, invalidate prior `confirmation_id`s |
 | `view_cart` | Show current cart items, total, `max_total`, `avoiding`, `over_budget`, and `eta_minutes` |
 | `preview_order` | Validate cart and return a single-use, 5-minute `confirmation_id`, fees, delivery address, expiry, and `budget_warning` |
-| `place_order` | Atomically claim `confirmation_id` and place order (or return `SECOND_CONFIRMATION_REQUIRED` above ₹2,000) |
+| `place_order` | Atomically claim `confirmation_id` via `DELETE ... RETURNING` and place order (or return `SECOND_CONFIRMATION_REQUIRED` above ₹2,000) |
 | `track_order` | Order status from the time-based simulator (`PLACED` → `ACCEPTED` → `PREPARING` → `OUT_FOR_DELIVERY` → `DELIVERED`, or `CANCELLED`) |
 | `cancel_order` | Cancel an order while `PLACED` or `ACCEPTED` (returns `CANCELLATION_NOT_ALLOWED` once `PREPARING` or later) |
 
+## Feature Status
+
+| Requirement | Status | Notes |
+|---|---|---|
+| **M1** Auth & Profile | Done | Email OTP signup, password reset OTP, Google OIDC PKCE (`sub`-based, no auto-link), HttpOnly/CSRF sessions, diet/allergens/budget/address |
+| **M2** Commerce API | Done | Filters (`cuisine`, `veg`, `price`, `rating`, `ETA = prep + travel`), open-hours/closed enforcement, time-based order simulator |
+| **M3** MCP Server | Done | Streamable HTTP at `/mcp`, 8 typed tools, per-user bearer tokens (`mcp_tokens` table), single-use cart/profile-bound `confirmation_id` |
+| **M4** Genie Agent | Done | LangGraph `StateGraph` calling `/mcp`, multi-turn cart edits, 1 clarifying question when vague, cart preview + `"yes"` gate |
+| **M5** Code Guardrails | Done | Allergens (with aliases + fail-closed missing data), diets (`veg`, `jain`, `eggetarian`, `nonveg`), `max_total`, `max_eta`, `min_spice >= 4`, >₹2,000 double confirm, prompt-injection stripping |
+| **M6** Evals | Done | `eval.py` with 1-clarification handling, strict dish/qty/spice/ETA/2nd-confirm checks, and redacted logs in `eval_logs/` |
+| **G1** Streaming + Tool Trace | Done | True token-by-token SSE streaming with expandable tool-call pills |
+| **G2** Preference Memory | Done | Suggests safe, currently open `usual_order` items from past orders |
+| **G3** Live Chat Order Tracking | Done | `/api/orders/{order_id}/stream` SSE status updates inside the Genie panel |
+| **Bonus** Voice & Hinglish | Done | Web Speech API voice input + Hinglish budget/allergy extraction (`bina`, `nahi chahiye`, `ke andar`) |
+
 ## Tests & Evals
 
-Run the automated test suite (65 tests, including official MCP Python SDK tests against `/mcp`):
+Run the automated test suite (`80 passed` locally with `DB_PATH=:memory:`):
 
 ```bash
 pytest -v
 ```
 
-Reproduce the 25-intent evaluation (supports `--base-url https://aiopen-gwnx.onrender.com` for remote runs, or local in-process by default; saves full redacted logs to `eval_logs/`):
+Reproduce the 25-intent evaluation against the live deployments (saves redacted logs to `eval_logs/`):
 
 ```bash
+python3 eval.py --limit 25 --base-url https://aiopen-mu.vercel.app
 python3 eval.py --limit 25 --base-url https://aiopen-gwnx.onrender.com
 ```
 
 ### Eval Results (`openai/gpt-oss-120b` on Groq, 25 intents from `data/intents.json`)
 
-| Metric | Before (1-turn, single throttled key) | After (1-clarification + bug fixes, `eval_logs/eval_20261226T155241Z.json`) |
-|---|---|---|
-| **Where run** | Local in-process (`DB_PATH=:memory:`) | Local in-process (`DB_PATH=:memory:`) |
-| **Intents run** | `25` | `25` |
-| **Task success** | `18/25 (72.0%)` | `24/25 (96.0%)` |
-| **Passes needing clarification** | `—` | `2` (intents 5, 6) |
-| **Constraint violations** | `7` (`no_previewed_cart` on intents 5, 6, 9, 13, 15, 16, 20; `0` safety violations) | `2` (`repeated_clarification, no_previewed_cart` on intent 20; `0` safety violations) |
-| **Avg tool calls** | `1.60` | `2.92` |
-| **Avg latency** | `31,443 ms` | `48,821 ms` |
-| **Estimated total cost** | `$0.0496` | `$0.0811` |
+- **Local in-process baseline (`eval_logs/eval_20261226T155241Z.json`)**: `24/25 (96.0%)`, `2` passes needing clarification, `2` constraint violations (`repeated_clarification, no_previewed_cart` on intent 20; `0` safety violations), `2.92` avg tool calls, `48,821 ms` avg latency, `$0.0811` estimated cost.
+- **Live Vercel & Render runs**: Pending redeploy with updated environment variables and Task 9 eval checks.
 
-- **Why intent 20 failed**: In `data/dishes.json`, Mumbai has no vegetarian, tree-nut-free dessert priced ≤₹150, and `extract_stated_limits` kept `max_total=150` enforced in code even after clarification.
+## AI Usage Log
+
+*Pending confirmation from author on exact AI tools/models used during development.*
