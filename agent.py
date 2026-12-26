@@ -184,7 +184,7 @@ _ALLERGEN_WORDS = "|".join(sorted(list(core.ALLERGENS) + list(core.ALIASES.keys(
 _ALLERGEN_LIST = rf"(?:{_ALLERGEN_WORDS})(?:\s*(?:,|and|or|ya|aur)\s*(?:{_ALLERGEN_WORDS}))*"
 _NEG_ALLERGEN_RE = re.compile(
     rf"(?:no|without|avoid|allergic to|allergy to|free of|bina|(?:can'?t|cannot)\s+(?:have|eat|take)|nothing\s+with)\s+({_ALLERGEN_LIST})\b"
-    rf"|\b({_ALLERGEN_LIST})(?:[-\s]+free|\s+ke\s+bina|\s+intolerant|\s+(?:se\s+)?allergy|\s+nahi\s+chahiye)\b",
+    rf"|\b({_ALLERGEN_LIST})(?:[-\s]+free|\s+ke\s+bina|\s+intolerant|\s+(?:se\s+)?allergy|\s+nahi(?:\s+chahiye)?|\s+mat\s+(?:dalna|daalna|dalo|daalo|add\s+karna|rakhna|use\s+karna)|\s+na\s+(?:ho|dalein|dalna|daalna|rakho|rakhe))\b",
     re.I,
 )
 _UNVERIFIED_ALLERGEN_RE = re.compile(
