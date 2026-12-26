@@ -27,7 +27,7 @@ def fake_llm(fail_keys):
 
 
 def run(monkeypatch, fail_keys):
-    for env in ("LLM_API_KEY", "GOOGLE_API_KEY", "OPENAI_API_KEY"):
+    for env in ("LLM_API_KEY", "GOOGLE_API_KEY", "OPENAI_API_KEY", "GROQ_API_KEYS"):
         monkeypatch.delenv(env, raising=False)
     monkeypatch.setenv("OPENROUTER_API_KEY", "o")
     monkeypatch.setenv("GROQ_API_KEY", "q")
@@ -51,6 +51,7 @@ def test_all_providers_limited_gives_message(monkeypatch):
 def test_groq_stays_primary_when_other_keys_exist(monkeypatch):
     monkeypatch.delenv("LLM_API_KEY", raising=False)
     monkeypatch.delenv("LLM_MODEL", raising=False)
+    monkeypatch.delenv("GROQ_API_KEYS", raising=False)
     monkeypatch.setenv("GEMINI_API_KEY", "g")
     monkeypatch.setenv("GROQ_API_KEY", "q")
     assert agent.resolve_llm_config()[::2] == ("q", "openai/gpt-oss-120b")
