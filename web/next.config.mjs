@@ -8,7 +8,7 @@ const nextConfig = {
     ],
   },
   async rewrites() {
-    const api = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000";
+    const api = process.env.NEXT_PUBLIC_API_URL || "https://aiopen-gwnx.onrender.com";
     return [
       { source: "/api/:path*", destination: `${api}/api/:path*` },
       { source: "/mcp", destination: `${api}/mcp` },

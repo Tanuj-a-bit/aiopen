@@ -1,5 +1,5 @@
 """Twiggy Genie FastAPI backend + Streamable HTTP MCP server (/mcp) + Google OIDC."""
-import asyncio, json, os, secrets
+import asyncio, json, logging, os, secrets
 from contextlib import asynccontextmanager
 from pathlib import Path
 from fastapi import FastAPI, Request
@@ -173,7 +173,7 @@ async def _unhandled_exception_handler(_request: Request, _exc: Exception):
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[FRONTEND_URL, "http://localhost:3000", "http://127.0.0.1:3000", "https://aiopen-gwnx.onrender.com"],
+    allow_origins=[FRONTEND_URL, "https://aiopen-mu.vercel.app", "https://aiopen-gwnx.onrender.com"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -309,7 +309,7 @@ async def google_start(request: Request):
     client_id = os.getenv("GOOGLE_CLIENT_ID", "")
     if not client_id:
         return JSONResponse({"error": "Google Sign-In is not configured (set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET)."}, status_code=501)
-    redirect_uri = os.getenv("GOOGLE_REDIRECT_URI") or str(request.url_for("google_callback"))
+    redirect_uri = os.getenv("GOOGLE_REDIRECT_URI", "https://aiopen-gwnx.onrender.com/api/auth/google/callback")
     state = secrets.token_urlsafe(32)
     nonce = secrets.token_urlsafe(32)
     verifier, challenge = auth_oidc.pkce_pair()
@@ -327,7 +327,7 @@ async def google_callback(request: Request, code: str = "", state: str = "", err
     if not saved:
         return JSONResponse({"error": "Invalid or expired OAuth state"}, status_code=400)
     try:
-        redirect_uri = os.getenv("GOOGLE_REDIRECT_URI") or str(request.url_for("google_callback"))
+        redirect_uri = os.getenv("GOOGLE_REDIRECT_URI", "https://aiopen-gwnx.onrender.com/api/auth/google/callback")
         tokens = await auth_oidc.exchange_code_for_tokens(code, saved["code_verifier"], redirect_uri)
         id_token = tokens.get("id_token", "")
         jwks = await auth_oidc.fetch_google_jwks()
@@ -578,12 +578,16 @@ async def chat_endpoint(request: Request):
                 bearer = core.issue_token(u, kind="session", ttl_seconds=3600)
                 _SESSION_MCP_TOKENS[sid_hash] = bearer
 
-    mcp_url = os.getenv("MCP_SELF_URL") or f"http://127.0.0.1:{request.url.port or 8000}/mcp"
+    mcp_url = os.getenv("MCP_SELF_URL", "https://aiopen-gwnx.onrender.com/mcp")
     executor = None
     if bearer:
         mcp_exe = agent.MCPToolExecutor(mcp_url, bearer)
         if await mcp_exe.ping():
             executor = mcp_exe
+        else:
+            logging.error("Genie falling back from /mcp (%s) to DirectToolExecutor for user %s", mcp_url, u)
+    else:
+        logging.error("Genie falling back to DirectToolExecutor for user %s: no MCP bearer token", u)
 
     async def gen():
         if executor and executor.mcp_connected:
