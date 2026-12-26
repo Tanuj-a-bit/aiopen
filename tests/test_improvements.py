@@ -170,3 +170,11 @@ def test_improvement_9_hinglish_limit_extraction():
     al, mx = agent.extract_stated_limits([{"role": "user", "content": "bina peanut aur 300 ke andar veg khana lao"}])
     assert al == ["peanut"]
     assert mx == 300
+
+
+def test_search_query_matches_cuisine(client):
+    tok = client.post("/api/eval/token", json={"diet": "nonveg", "allergens": [], "city": "Bengaluru"}).json()["token"]
+    uid = core.auth(tok)
+    res = core.search_detailed(uid, query="South Indian")
+    assert len(res["dishes"]) > 0
+    assert all(d["cuisine"] == "South Indian" for d in res["dishes"])

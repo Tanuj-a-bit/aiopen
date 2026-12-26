@@ -727,7 +727,7 @@ def search_detailed(uid, query=None, cuisine=None, max_price=None, min_rating=No
         x = dish(p, d)
         if ((restaurant_id and r["id"] != restaurant_id)
             or (query and (base_name(d["name"]) not in SWEETS if query.lower() in SWEET_WORDS
-                          else query.lower() not in f"{d['name']} {r['name']}".lower()))
+                          else query.lower() not in f"{d['name']} {r['name']} {r['cuisine']}".lower()))
             or (cuisine and cuisine.lower() != r["cuisine"].lower())
             or (max_price is not None and d["price"] > max_price)
             or (min_rating is not None and d["rating"] < min_rating)
