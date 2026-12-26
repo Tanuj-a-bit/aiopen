@@ -131,7 +131,7 @@ def test_yes_places_order_without_a_model_call(monkeypatch):
     monkeypatch.setattr(agent, "resolve_llm_config", lambda o=None: ("k", None, "m"))
     u = user(); core.add(u, pick(lambda d: d["price"] < 500)["id"]); core.preview(u)
     async def run():
-        msgs = [{"role": "assistant", "content": "Reply yes to confirm."}, {"role": "user", "content": "yes"}]
+        msgs = [{"role": "assistant", "content": "Shall I place it?"}, {"role": "user", "content": "yes"}]
         return [e async for e in agent.stream_chat(u, msgs)]
     assert any(e["type"] == "order" for e in asyncio.run(run()))
 

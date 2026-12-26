@@ -772,7 +772,10 @@ async def stream_chat(
     last_user = next((str(m.get("content", "")) for m in reversed(messages) if m.get("role") == "user"), "")
     asked = next((str(m.get("content", "")) for m in reversed(messages) if m.get("role") == "assistant"), "")
     pending = pending_confirmation(uid)
-    if pending and "yes" in asked.lower() and YES.fullmatch(last_user):
+    if pending and not YES.fullmatch(last_user):
+        core.clear_confirmations(uid)
+        pending = None
+    if pending and YES.fullmatch(last_user):
         # A clear yes to a shown preview needs no model call
         t0 = time.time()
         args = {"confirmation_id": pending}
@@ -793,9 +796,6 @@ async def stream_chat(
         yield {"type": "token", "text": text}
         yield {"type": "done", "tool_calls": 1, "latency_ms": round((time.time() - t0) * 1000), "model": "none", "mcp_connected": bool(getattr(exe, "mcp_connected", mcp_connected))}
         return
-    if pending:
-        core.clear_confirmations(uid)
-        pending = None
 
     if unverified := extract_unverified_allergens(messages):
         t0 = time.time()
