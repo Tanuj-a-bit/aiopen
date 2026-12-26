@@ -188,8 +188,8 @@ _NEG_ALLERGEN_RE = re.compile(
     re.I,
 )
 _UNVERIFIED_ALLERGEN_RE = re.compile(
-    r"(?:allergic to|allergy to|intolerant to|(?:can'?t|cannot)\s+(?:have|eat|take))\s+([a-z][a-z_\s]{1,20}?)(?=[,.;!?]|\s+(?:and|or|order|please|for|under|within|in)\b|$)"
-    r"|\b([a-z][a-z_]{2,20})\s+(?:allergy|intolerant|intolerance)\b",
+    r"(?:allergic to|allergy to|intolerant to)\s+([a-z][a-z_\s]{1,20}?)(?=[,.;!?]|\s+(?:and|or|order|please|for|under|within|in)\b|$)"
+    r"|\b([a-z][a-z_]{2,20})\s+(?:se\s+)?(?:allergy|intolerant|intolerance)\b",
     re.I,
 )
 _MAX_TOTAL_RE = re.compile(

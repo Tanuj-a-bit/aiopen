@@ -78,6 +78,8 @@ def test_task5_time_people_allergies_and_unverified_allergen():
     assert agent.extract_stated_limits([{"role": "user", "content": "I can't have peanuts"}])[0] == ["peanut"]
     assert agent.extract_stated_limits([{"role": "user", "content": "peanut nahi chahiye"}])[0] == ["peanut"]
     assert agent.extract_stated_limits([{"role": "user", "content": "nothing with prawns"}])[0] == ["shellfish"]
+    assert agent.extract_unverified_allergens([{"role": "user", "content": "I can't eat spicy food"}]) == []
+    assert agent.extract_unverified_allergens([{"role": "user", "content": "I am allergic to sesame, order biryani"}]) == ["sesame"]
 
     u = user()
     async def run():
