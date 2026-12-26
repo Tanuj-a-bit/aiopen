@@ -700,6 +700,9 @@ async def stream_chat(
         yield {"type": "token", "text": text}
         yield {"type": "done", "tool_calls": 1, "latency_ms": round((time.time() - t0) * 1000), "model": "none", "mcp_connected": bool(getattr(exe, "mcp_connected", mcp_connected))}
         return
+    if pending:
+        core.clear_confirmations(uid)
+        pending = None
 
     stated_allergens, stated_max = extract_stated_limits(messages)
     if stated_max is None:

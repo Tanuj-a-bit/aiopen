@@ -80,6 +80,33 @@ def test_yes_places_order_without_a_model_call(monkeypatch):
         return [e async for e in agent.stream_chat(u, msgs)]
     assert any(e["type"] == "order" for e in asyncio.run(run()))
 
+
+def test_non_yes_message_clears_pending_confirmation(monkeypatch):
+    import asyncio, agent
+    class FakeClient:
+        def __init__(self, **_):
+            async def create(**_):
+                async def chunks():
+                    delta = type("D", (), {"content": "Want desserts? Yes we have them", "tool_calls": None})()
+                    yield type("C", (), {"usage": None, "choices": [type("Ch", (), {"delta": delta})()]})()
+                return chunks()
+            self.chat = type("Ct", (), {"completions": type("Co", (), {"create": staticmethod(create)})})
+    monkeypatch.setattr(agent, "AsyncOpenAI", FakeClient)
+    monkeypatch.setattr(agent, "resolve_llm_config", lambda o=None: ("k", None, "m"))
+    u = user(); core.add(u, pick(lambda d: d["price"] < 500)["id"]); core.preview(u)
+    async def run():
+        # Turn 1: non-yes message must clear the pending confirmation
+        ev1 = [e async for e in agent.stream_chat(u, [{"role": "user", "content": "show me desserts"}])]
+        assert not any(e["type"] == "order" for e in ev1)
+        # Turn 2: "ok sure" after "Want desserts? Yes we have them" must NOT place an order
+        ev2 = [e async for e in agent.stream_chat(u, [
+            {"role": "user", "content": "show me desserts"},
+            {"role": "assistant", "content": "Want desserts? Yes we have them"},
+            {"role": "user", "content": "ok sure"},
+        ])]
+        assert not any(e["type"] == "order" for e in ev2)
+    asyncio.run(run())
+
 def test_browser_cannot_choose_arbitrary_llm_address():
     import agent
     with pytest.raises(ValueError): agent.resolve_llm_config({"api_key": "k", "base_url": "http://169.254.169.254/"})
