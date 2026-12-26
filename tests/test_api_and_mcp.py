@@ -145,10 +145,9 @@ def test_web_ui_and_chat_endpoint(client):
     assert health["agent"] == "langgraph"
     assert health["database"] in ("postgres", "supabase", "sqlite")
 
-    res = client.get("/")
-    assert res.status_code == 200
-    assert "Twiggy Genie" in res.text
-    assert "react@18" in res.text
+    res = client.get("/", follow_redirects=False)
+    assert res.status_code in (302, 307)
+    assert res.headers["location"].startswith("https://aiopen-mu.vercel.app")
 
     token = client.post("/api/eval/token", json={"diet": "veg", "allergens": [], "city": "Bengaluru"}).json()["token"]
     chat = client.post("/api/chat", headers={"Authorization": f"Bearer {token}"},

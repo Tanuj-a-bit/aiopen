@@ -12,7 +12,7 @@ import agent, auth_oidc, core
 STATIC = Path(__file__).parent / "static"
 SESSION_COOKIE = "twiggy_session"
 CSRF_COOKIE = "twiggy_csrf"
-FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:3000").rstrip("/")
+FRONTEND_URL = os.getenv("FRONTEND_URL", "https://aiopen-mu.vercel.app").rstrip("/")
 COOKIE_SECURE = os.getenv("COOKIE_SECURE", "1") != "0"
 
 # Maps session_id hash -> ephemeral MCP bearer token for same-origin Genie tool calls
@@ -593,12 +593,9 @@ async def chat_endpoint(request: Request):
 
     return StreamingResponse(gen(), media_type="text/event-stream")
 
-@app.get("/", response_class=HTMLResponse)
+@app.get("/")
 async def index():
-    html_file = STATIC / "index.html"
-    if html_file.exists():
-        return HTMLResponse(html_file.read_text())
-    return HTMLResponse("<h1>Twiggy Genie API</h1><p>Next.js frontend runs on /</p>")
+    return RedirectResponse(FRONTEND_URL, status_code=307)
 
 # Mount official MCP Streamable HTTP app last so /mcp is served directly
 app.mount("/", mcp_app)
