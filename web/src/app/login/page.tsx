@@ -71,22 +71,18 @@ export default function LoginPage() {
       setOtpStep(true);
       setResendCooldown(30);
       setOtpHint(
-        res.delivery === "email"
-          ? "A 6-digit verification code has been sent to your email."
-          : `Email delivery is in demo mode. Use OTP: ${res.demo_otp}`
+        res.delivery === "demo" && res.demo_otp
+          ? `Email delivery is in demo mode. Use OTP: ${res.demo_otp}`
+          : "A 6-digit verification code has been sent to your email."
       );
     } else if (mode === "forgot") {
-      const res = await apiFetch<{ sent: boolean; delivery: string; demo_otp?: string }>("/api/auth/forgot-password/send-otp", {
+      await apiFetch<{ sent: boolean; delivery: string }>("/api/auth/forgot-password/send-otp", {
         method: "POST",
         body: JSON.stringify({ email }),
       });
       setOtpStep(true);
       setResendCooldown(30);
-      setOtpHint(
-        res.delivery === "email"
-          ? "A 6-digit password reset code has been sent to your email."
-          : `Email delivery is in demo mode. Use OTP: ${res.demo_otp}`
-      );
+      setOtpHint("A 6-digit password reset code has been sent to your email.");
     }
   };
 

@@ -484,10 +484,11 @@ def request_signup_otp(email: str, password: str, profile_input: dict) -> dict:
         db.execute("INSERT INTO email_otps(email,otp_hash,payload,attempts,expires) VALUES(?,?,?,0,?)",
                    (norm_email, sha(otp), payload, time.time() + 600))
     sent_email = _send_otp_email(norm_email, otp)
-    out = {"sent": True, "email": norm_email, "delivery": "email" if sent_email else "demo"}
     if not sent_email:
-        out["demo_otp"] = otp
-    return out
+        if os.getenv("ALLOW_DEMO_OTP") == "1":
+            return {"sent": True, "email": norm_email, "delivery": "demo", "demo_otp": otp}
+        raise ValueError("Could not send verification email. Please try again later.")
+    return {"sent": True, "email": norm_email, "delivery": "email"}
 
 def verify_signup_otp(email: str, otp: str) -> str:
     norm_email = ensure_email_available(email)
@@ -534,10 +535,9 @@ def request_password_reset_otp(email: str) -> dict:
         db.execute("INSERT INTO email_otps(email,otp_hash,payload,attempts,expires) VALUES(?,?,?,0,?)",
                    (key, sha(otp), payload, time.time() + 600))
     sent_email = _send_otp_email(norm_email, otp, purpose="reset")
-    out = {"sent": True, "email": norm_email, "delivery": "email" if sent_email else "demo"}
     if not sent_email:
-        out["demo_otp"] = otp
-    return out
+        raise ValueError("Could not send password reset email. Please try again later.")
+    return {"sent": True, "email": norm_email, "delivery": "email"}
 
 def verify_password_reset_otp(email: str, otp: str, new_password: str) -> str:
     norm_email = _normalize_email(email)
@@ -678,8 +678,20 @@ def _relax_suggestions(query=None, cuisine=None, max_price=None, min_rating=None
 SWEETS = {"chocolate brownie", "fruit custard", "gulab jamun", "rasmalai", "peanut chikki"}
 SWEET_WORDS = {"sweet", "sweets", "dessert", "desserts", "meetha", "mithai"}
 
+def _save_avoid(uid, avoid_allergens):
+    extra = allergens(avoid_allergens)
+    if not extra:
+        return set()
+    _, c = load(uid)
+    merged = sorted(set(c["avoid"]) | extra)
+    if merged != c["avoid"]:
+        c["avoid"] = merged
+        save(uid, c)
+    return extra
+
 def search_detailed(uid, query=None, cuisine=None, max_price=None, min_rating=None, max_eta=None,
                     min_spice=None, max_spice=None, veg_only=False, avoid_allergens=None, restaurant_id=None, limit=8, exclude_names=None):
+    _save_avoid(uid, avoid_allergens)
     p, c = load(uid)
     query = query and query.lower().replace("biriyani", "biryani")
     excluded = {base_name(n) for n in exclude_names or []}

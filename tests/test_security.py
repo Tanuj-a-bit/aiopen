@@ -117,13 +117,19 @@ def test_oauth_state_single_use_and_expiry(client):
     assert client.post("/api/auth/exchange", json={"code": "code-1"}).status_code == 400
 
 
-def test_session_cookie_csrf_and_logout(client):
+def test_session_cookie_csrf_and_logout(client, monkeypatch):
     auth_oidc.auth_limiter.reset()
-    r = client.post("/api/signup", json={
+    sent = {}
+    def fake_send(to_email, otp, purpose="signup"):
+        sent["otp"] = otp
+        return True
+    monkeypatch.setattr(core, "_send_otp_email", fake_send)
+    assert client.post("/api/signup/send-otp", json={
         "email": "sess@example.com",
         "password": "password123",
         "profile": {"diet": "veg", "city": "Bengaluru", "allergens": ["peanut"], "budget": 500},
-    })
+    }).status_code == 200
+    r = client.post("/api/signup/verify-otp", json={"email": "sess@example.com", "otp": sent["otp"]})
     assert r.status_code == 200
     assert "httponly" in r.headers.get("set-cookie", "").lower()
     assert "samesite=lax" in r.headers.get("set-cookie", "").lower()
@@ -155,6 +161,7 @@ def test_login_rate_limiting(client):
 
 
 def test_signup_checks_existing_email_and_otp_verification(client, monkeypatch):
+    monkeypatch.setenv("ALLOW_DEMO_OTP", "1")
     monkeypatch.setattr(core, "_send_otp_email", lambda *a: False)
     auth_oidc.auth_limiter.reset()
     # Send OTP for new email
@@ -187,7 +194,11 @@ def test_signup_checks_existing_email_and_otp_verification(client, monkeypatch):
 
 
 def test_forgot_password_otp_reset_and_session_invalidation(client, monkeypatch):
-    monkeypatch.setattr(core, "_send_otp_email", lambda *a, **kw: False)
+    sent = {}
+    def fake_send(to_email, otp, purpose="signup"):
+        sent["otp"] = otp
+        return True
+    monkeypatch.setattr(core, "_send_otp_email", fake_send)
     auth_oidc.auth_limiter.reset()
 
     # Unknown email rejected
@@ -203,7 +214,8 @@ def test_forgot_password_otp_reset_and_session_invalidation(client, monkeypatch)
     # Request reset OTP
     r = client.post("/api/auth/forgot-password/send-otp", json={"email": "resetme@example.com"})
     assert r.status_code == 200
-    otp = r.json()["demo_otp"]
+    assert "demo_otp" not in r.json()
+    otp = sent["otp"]
     assert len(otp) == 6
 
     # Wrong OTP fails
@@ -224,3 +236,32 @@ def test_forgot_password_otp_reset_and_session_invalidation(client, monkeypatch)
     # Old password no longer works; new password works
     assert client.post("/api/login", json={"email": "resetme@example.com", "password": "oldpassword1"}).status_code == 400
     assert client.post("/api/login", json={"email": "resetme@example.com", "password": "newpassword2"}).status_code == 200
+
+
+def test_api_signup_removed_and_demo_otp_disabled_by_default(client, monkeypatch):
+    auth_oidc.auth_limiter.reset()
+    # /api/signup is no longer available
+    gone = client.post("/api/signup", json={
+        "email": "direct@example.com", "password": "password123",
+        "profile": {"diet": "veg", "city": "Bengaluru"},
+    })
+    assert gone.status_code in (404, 405)
+    assert core.db.execute("SELECT id FROM users WHERE email=?", ("direct@example.com",)).fetchone() is None
+
+    # Signup returns a clear error (and never demo_otp) when ALLOW_DEMO_OTP is off and email fails
+    monkeypatch.delenv("ALLOW_DEMO_OTP", raising=False)
+    monkeypatch.setattr(core, "_send_otp_email", lambda *a, **kw: False)
+    r = client.post("/api/signup/send-otp", json={
+        "email": "nodemo@example.com",
+        "password": "password123",
+        "profile": {"diet": "veg", "city": "Bengaluru"},
+    })
+    assert r.status_code == 400
+    assert "demo_otp" not in r.json()
+
+    # Password reset NEVER returns demo_otp even when ALLOW_DEMO_OTP=1
+    monkeypatch.setenv("ALLOW_DEMO_OTP", "1")
+    core.make_user({"diet": "veg", "city": "Bengaluru"}, email="resetnodemo@example.com", password="oldpassword1")
+    r_reset = client.post("/api/auth/forgot-password/send-otp", json={"email": "resetnodemo@example.com"})
+    assert r_reset.status_code == 400
+    assert "demo_otp" not in r_reset.json()

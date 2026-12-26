@@ -227,24 +227,6 @@ async def signup_verify_otp(request: Request):
     except _HANDLED as e:
         return _handle_err(e)
 
-@app.post("/api/signup")
-async def signup(request: Request):
-    if not auth_oidc.auth_limiter.check(f"signup:{_client_ip(request)}"):
-        return JSONResponse({"error": "Too many attempts. Please wait a minute."}, status_code=429)
-    try:
-        b = await request.json()
-        if len(b["password"]) < 8 or "@" not in b["email"]:
-            raise ValueError("Valid email and 8+ character password needed")
-        token = core.make_user(b["profile"], b["email"], b["password"])
-        u = core.auth(token)
-        sid, csrf, _ = core.create_session(u)
-        _SESSION_MCP_TOKENS[core.sha(sid)] = token
-        resp = JSONResponse({"token": token, "csrf_token": csrf, "user": core.get_profile(u)})
-        _set_session_cookies(resp, request, sid, csrf)
-        return resp
-    except _HANDLED as e:
-        return _handle_err(e)
-
 @app.post("/api/login")
 async def login(request: Request):
     if not auth_oidc.auth_limiter.check(f"login:{_client_ip(request)}"):

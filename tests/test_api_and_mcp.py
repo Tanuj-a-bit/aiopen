@@ -28,11 +28,17 @@ def test_eval_token_and_profile_flow(client):
     assert upd.json()["budget"] == 750
     assert upd.json()["address"] == "Indiranagar"
 
-def test_signup_and_login(client):
-    res = client.post("/api/signup", json={
+def test_signup_and_login(client, monkeypatch):
+    sent = {}
+    def fake_send(to_email, otp, purpose="signup"):
+        sent["otp"] = otp
+        return True
+    monkeypatch.setattr(core, "_send_otp_email", fake_send)
+    assert client.post("/api/signup/send-otp", json={
         "email": "test@twiggy.in", "password": "password123",
         "profile": {"diet": "jain", "allergens": ["dairy"], "city": "Mumbai", "budget": 600}
-    })
+    }).status_code == 200
+    res = client.post("/api/signup/verify-otp", json={"email": "test@twiggy.in", "otp": sent["otp"]})
     assert res.status_code == 200
     assert "token" in res.json()
 
