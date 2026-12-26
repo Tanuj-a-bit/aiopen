@@ -228,7 +228,7 @@ export function GenieWidget() {
 
   const speakText = (text: string) => {
     if (!voiceOut || typeof window === "undefined" || !("speechSynthesis" in window)) return;
-    const clean = text.replace(/[*`#]/g, "").trim();
+    const clean = text.replace(/[*`#]/g, "").replace(/₹\s*(\d+)/g, "$1 rupees").trim();
     if (!clean) return;
     window.speechSynthesis.cancel();
     const utter = new SpeechSynthesisUtterance(clean);
@@ -240,7 +240,12 @@ export function GenieWidget() {
     if (!sending && messages.length > 1) {
       const last = messages[messages.length - 1];
       if (last.role === "assistant" && last.text) {
-        speakText(last.text);
+        let toSpeak = last.text;
+        const previewed = last.tools?.some((t) => t.name === "preview_order");
+        if (previewed && cart?.total && !/(?:₹|rs\.?|rupees)\s*\d+|\d+\s*rupees/i.test(toSpeak)) {
+          toSpeak = `Total ${cart.total} rupees. ${toSpeak}`;
+        }
+        speakText(toSpeak);
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -283,6 +288,9 @@ export function GenieWidget() {
   };
 
   const toggleVoice = () => {
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+    }
     const w = window as any;
     const SR = w.SpeechRecognition || w.webkitSpeechRecognition;
     if (!SR) {
@@ -293,8 +301,11 @@ export function GenieWidget() {
     rec.lang = "en-IN";
     setListening(true);
     rec.onresult = (e: any) => {
-      setInput(e.results?.[0]?.[0]?.transcript || "");
+      const transcript = (e.results?.[0]?.[0]?.transcript || "").trim();
       setListening(false);
+      if (transcript) {
+        void sendMessage(transcript);
+      }
     };
     rec.onerror = () => setListening(false);
     rec.onend = () => setListening(false);

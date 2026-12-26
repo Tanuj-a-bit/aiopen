@@ -202,3 +202,16 @@ def test_extra_input_and_state_errors():
     assert core.cancel(u, oid)["status"] == "CANCELLED"
     with pytest.raises(ValueError, match="already cancelled"):
         core.cancel(u, oid)
+
+
+def test_voice_out_widget_and_yes_gate():
+    from pathlib import Path
+    import agent
+    tsx = Path("web/src/components/GenieWidget.tsx").read_text()
+    assert "speechSynthesis" in tsx
+    assert "window.speechSynthesis.cancel()" in tsx
+    assert "Total ${cart.total} rupees." in tsx
+    assert "void sendMessage(transcript)" in tsx
+    assert agent.gate_order("cid-123", "yes") == "cid-123"
+    with pytest.raises(ValueError):
+        agent.gate_order("cid-123", "maybe later")
