@@ -14,7 +14,7 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "search_restaurants",
-            "description": "Search open restaurants' dishes that are safe for this user. query matches substring of dish or restaurant name (use a single keyword like 'biryani' or omit query; never put adjectives like 'light' or 'spicy' in query).",
+            "description": "Search open restaurants' dishes that are safe for this user. query matches substring of dish, restaurant, or cuisine (use a single keyword like 'biryani' or omit query; never put adjectives like 'light' or 'spicy' in query). Valid cuisines: South Indian, North Indian, Chinese, Biryani, Street Food, Healthy, Desserts, Seafood.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -125,6 +125,13 @@ ALLOWED_BASE_URLS = {
     "https://api.openai.com/v1",
 }
 
+def _groq_keys() -> list[str]:
+    raw = os.getenv("GROQ_API_KEYS") or os.getenv("GROQ_API_KEY") or ""
+    keys = [k.strip() for k in raw.split(",") if k.strip()]
+    if (single := os.getenv("GROQ_API_KEY", "").strip()) and single not in keys:
+        keys.append(single)
+    return keys
+
 def resolve_llm_config(overrides: dict | None = None) -> tuple[str | None, str | None, str]:
     ov = overrides or {}
     if ov.get("api_key"):
@@ -134,8 +141,8 @@ def resolve_llm_config(overrides: dict | None = None) -> tuple[str | None, str |
         return ov["api_key"], ov.get("base_url") or None, ov.get("model") or "gemini-3.5-flash-lite"
     if os.getenv("LLM_API_KEY"):
         return os.getenv("LLM_API_KEY"), os.getenv("LLM_BASE_URL") or None, os.getenv("LLM_MODEL", "gpt-4o-mini")
-    if key := os.getenv("GROQ_API_KEY"):
-        return key, "https://api.groq.com/openai/v1", os.getenv("LLM_MODEL", "openai/gpt-oss-120b")
+    if keys := _groq_keys():
+        return keys[0], "https://api.groq.com/openai/v1", os.getenv("LLM_MODEL", "openai/gpt-oss-120b")
     if key := (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")):
         return key, "https://generativelanguage.googleapis.com/v1beta/openai/", os.getenv("LLM_MODEL", "gemini-3.5-flash-lite")
     if key := os.getenv("OPENROUTER_API_KEY"):
@@ -145,11 +152,15 @@ def resolve_llm_config(overrides: dict | None = None) -> tuple[str | None, str |
     return None, None, "none"
 
 def fallback_llm_configs(primary_key: str) -> list[tuple[str, str | None, str]]:
-    """Same model on another provider, so replies stay consistent when Groq is unavailable."""
-    key = os.getenv("OPENROUTER_API_KEY")
-    if not key or key == primary_key:
-        return []
-    return [(key, "https://openrouter.ai/api/v1", "openai/gpt-oss-120b")]
+    """Rotate across additional Groq keys (same model) and OpenRouter when rate-limited."""
+    model = os.getenv("LLM_MODEL", "openai/gpt-oss-120b")
+    out: list[tuple[str, str | None, str]] = [
+        (k, "https://api.groq.com/openai/v1", model)
+        for k in _groq_keys() if k != primary_key
+    ]
+    if (key := os.getenv("OPENROUTER_API_KEY")) and key != primary_key:
+        out.append((key, "https://openrouter.ai/api/v1", "openai/gpt-oss-120b"))
+    return out
 
 YES = re.compile(r"\s*((yes|yeah|yep|yup|sure|ok|okay|confirm|confirmed|haan|ha|ji)\b[\s,.!]*)*"
                  r"(yes|yeah|yep|yup|sure|ok|okay|confirm|confirmed|haan|go ahead|place (it|the order|order)|order (it|kar do))"
@@ -336,8 +347,7 @@ def build_system_prompt(uid: int) -> str:
         "Only call place_order AFTER the user explicitly says yes in a following message. On that yes, call place_order directly and do NOT call preview_order again.\n"
         "6. Above ₹2,000: If place_order returns SECOND_CONFIRMATION_REQUIRED, tell the user the total is above ₹2,000 "
         "and wait for a second explicit 'yes' before calling place_order with the new confirmation_id.\n"
-        "9. If the user names a restaurant or a dish type without an exact dish, search and show up to 3 options; "
-        "do not ask which dish. If the user says keep, do not offer the replacement again.\n"
+        "9. Only ask the user to pick from options if they explicitly asked to browse/suggest, OR if their exact requested dish/restaurant is unavailable and you are offering alternatives. When they ask for a category or constraint (e.g., 'jain food, gluten free', 'a dessert under 150'), pick the best-rated safe match, add it with add_to_cart, and show the preview. If the user says keep, do not offer the replacement again.\n"
         "10. Never write tables or numbered dish lists; the app shows dishes as cards. After a search, reply with "
         "one short sentence naming the dishes.\n"
         "8. Speed: Search once using all filters together, then act on those results. Do not call get_menu or "

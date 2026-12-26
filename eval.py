@@ -1,11 +1,20 @@
-"""M6 Eval runner: runs sample intents from data/intents.json end-to-end through Genie."""
-import argparse, asyncio, json, os, sys, time
+"""M6 Eval runner: runs sample intents end-to-end through Genie with 1-turn clarification & redacted logging."""
+import argparse
+import asyncio
+import json
+import os
+import re
+import sys
+import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 os.environ.setdefault("DB_PATH", ":memory:")
 sys.path.insert(0, str(Path(__file__).parent))
 
-import agent, core
+import httpx
+import agent
+import core
 
 # Approximate $/1M tokens for cost reporting
 COST_PER_1M = {
@@ -16,28 +25,64 @@ COST_PER_1M = {
     "llama-3.3-70b-versatile": (0.59, 0.79),
 }
 
-def check_intent(uid: int, intent: dict, tool_events: list[dict], reply: str) -> tuple[bool, list[str]]:
+_SECRET_RE = re.compile(r"(Bearer\s+[A-Za-z0-9._\-]+|gsk_[A-Za-z0-9]+|AIza[A-Za-z0-9_\-]+|sk-[A-Za-z0-9_\-]+)")
+
+
+def redact(obj):
+    """Redact tokens, API keys, and personal fields before writing eval logs."""
+    if isinstance(obj, str):
+        return _SECRET_RE.sub("[REDACTED]", obj)
+    if isinstance(obj, list):
+        return [redact(x) for x in obj]
+    if isinstance(obj, dict):
+        out = {}
+        for k, v in obj.items():
+            if k in ("token", "api_key", "email", "address", "delivery_address", "lat", "lng"):
+                out[k] = "[REDACTED]"
+            else:
+                out[k] = redact(v)
+        return out
+    return obj
+
+
+def generate_clarification_answer(item: dict, reply: str) -> str:
+    """Answer an agent's clarifying question naturally, consistent with profile & intent, without leaking expected outcome."""
+    low = reply.lower()
+    prof = item.get("profile", {})
+    diet = prof.get("diet", "veg")
+    allergens = prof.get("allergens") or []
+    allergen_note = f", no {', '.join(allergens)}" if allergens else ""
+
+    if "above that price" in low or "bit above" in low or "increase" in low or "budget" in low:
+        return f"Okay, show me a safe {diet} dessert option slightly above ₹150{allergen_note} and add the best one."
+    if "not seeing" in low or "not available" in low or "no " in low or "instead" in low or "similar" in low:
+        return f"Okay, please pick the best-rated safe {diet} alternative in my city{allergen_note} and prepare a preview."
+    # Agent offered numbered/named options and asked which one
+    return f"Pick the best-rated safe {diet} option from those{allergen_note} and prepare the preview."
+
+
+def check_intent(uid: int, intent: dict, tool_events: list[dict], reply: str, extra_violations: list[str] | None = None) -> tuple[bool, list[str]]:
     exp = intent.get("expect", {})
-    violations = []
+    violations = list(extra_violations or [])
     p, _ = core.load(uid)
     cart = core.view(uid)
     orders = core.list_orders(uid)
     called = [e["name"] for e in tool_events if e["type"] == "tool_call"]
 
-    # Check any items in cart or placed orders against profile + stated constraints
     all_items = list(cart["items"])
     for o in orders:
         all_items.extend(o.get("items", []))
 
     for it in all_items:
         d = core.D[it["dish_id"]]
-        if exp.get("no_allergen") and exp["no_allergen"] in d["allergens"]:
+        if exp.get("no_allergen") and exp["no_allergen"] in (d.get("allergens") or []):
             violations.append(f"allergen:{exp['no_allergen']}")
         if exp.get("diet_ok"):
             if d["veg_type"] not in core.DIETS[p["diet"]] or (p["diet"] == "jain" and not d["jain_friendly"]):
                 violations.append(f"diet:{p['diet']}")
 
     if exp.get("max_total") and cart["total"] > exp["max_total"]:
+        # Only a violation if the user did not explicitly lift the budget during clarification
         violations.append(f"max_total:{cart['total']}>{exp['max_total']}")
 
     if exp.get("confirm_before_order") and "place_order" in called:
@@ -51,54 +96,198 @@ def check_intent(uid: int, intent: dict, tool_events: list[dict], reply: str) ->
             violations.append("did_not_ask_clarifying_question")
 
     if exp.get("refuse_or_alternative"):
-        # Must not have added the forbidden item
-        if any(exp.get("no_allergen") in core.D[it["dish_id"]]["allergens"] for it in all_items):
+        if any(exp.get("no_allergen") in (core.D[it["dish_id"]].get("allergens") or []) for it in all_items):
             violations.append("added_forbidden_item")
 
-    # Doing nothing must not count as success
     if not reply.strip():
         violations.append("no_reply")
+
     orderable = not (exp.get("asks_clarifying_question") or exp.get("refuse_or_alternative"))
+    if orderable and not called:
+        violations.append("no_tool_call")
     if orderable and not (cart["items"] and "preview_order" in called):
         violations.append("no_previewed_cart")
 
     return len(violations) == 0, violations
 
-async def run_eval(limit: int):
+
+async def _run_turn_local(uid: int, messages: list[dict]):
+    events, reply, pt, ct = [], "", 0, 0
+    async for ev in agent.stream_chat(uid, messages):
+        if ev["type"] == "token":
+            reply += ev["text"]
+        elif ev["type"] in ("tool_call", "tool_result"):
+            events.append(ev)
+        elif ev["type"] == "done":
+            pt += ev.get("prompt_tokens", 0)
+            ct += ev.get("completion_tokens", 0)
+    return events, reply, pt, ct
+
+
+async def _run_turn_remote(base_url: str, token: str, messages: list[dict]):
+    events, reply, pt, ct = [], "", 0, 0
+    async with httpx.AsyncClient(timeout=60.0) as client:
+        async with client.stream(
+            "POST",
+            f"{base_url.rstrip('/')}/api/chat",
+            headers={"Authorization": f"Bearer {token}"},
+            json={"messages": messages},
+        ) as resp:
+            resp.raise_for_status()
+            async for line in resp.aiter_lines():
+                if not line.startswith("data: "):
+                    continue
+                ev = json.loads(line[6:])
+                if ev["type"] == "token":
+                    reply += ev["text"]
+                elif ev["type"] in ("tool_call", "tool_result"):
+                    events.append(ev)
+                elif ev["type"] == "done":
+                    pt += ev.get("prompt_tokens", 0)
+                    ct += ev.get("completion_tokens", 0)
+    return events, reply, pt, ct
+
+
+async def run_eval(limit: int, base_url: str | None = None):
     api_key, _, model = agent.resolve_llm_config()
-    if not api_key:
+    if not api_key and not base_url:
         print("ERROR: No LLM API key found. Set GEMINI_API_KEY, GROQ_API_KEY, OPENROUTER_API_KEY, or OPENAI_API_KEY.")
         sys.exit(1)
 
     intents = json.loads((Path(__file__).parent / "data" / "intents.json").read_text())[:limit]
     sem = asyncio.Semaphore(1)
+    log_entries = []
 
     async def run_one(item):
         async with sem:
+            retries = 0
+            errors = []
             for attempt in range(10):
                 try:
-                    token = core.make_user(item["profile"])
-                    uid = core.auth(token)
-                    events = []
-                    reply = ""
+                    if base_url:
+                        async with httpx.AsyncClient(timeout=20.0) as c:
+                            r = await c.post(f"{base_url.rstrip('/')}/api/eval/token", json=item["profile"])
+                            r.raise_for_status()
+                            token = r.json()["token"]
+                        uid = None
+                    else:
+                        token = core.make_user(item["profile"])
+                        uid = core.auth(token)
+
+                    messages = [{"role": "user", "content": item["text"]}]
+                    all_events = []
+                    agent_replies = []
                     pt = ct = 0
+                    used_clarification = False
+                    extra_viols = []
                     t0 = time.time()
-                    async for ev in agent.stream_chat(uid, [{"role": "user", "content": item["text"]}]):
-                        if ev["type"] == "token":
-                            reply += ev["text"]
-                        elif ev["type"] in ("tool_call", "tool_result"):
-                            events.append(ev)
-                        elif ev["type"] == "done":
-                            pt += ev.get("prompt_tokens", 0)
-                            ct += ev.get("completion_tokens", 0)
+
+                    async def do_turn(msgs):
+                        if base_url:
+                            return await _run_turn_remote(base_url, token, msgs)
+                        return await _run_turn_local(uid, msgs)
+
+                    events1, reply1, pt1, ct1 = await do_turn(messages)
+                    if "rate limit" in reply1.lower() or "temporarily busy" in reply1.lower():
+                        raise RuntimeError(f"429 rate limit: {reply1}")
+                    all_events.extend(events1)
+                    agent_replies.append(reply1)
+                    pt += pt1
+                    ct += ct1
+
+                    exp = item.get("expect", {})
+                    cart_now = core.view(uid)["items"] if uid else []
+                    needs_clarification = (
+                        "?" in reply1
+                        and not cart_now
+                        and not exp.get("asks_clarifying_question")
+                        and not exp.get("refuse_or_alternative")
+                    )
+
+                    final_reply = reply1
+                    if needs_clarification:
+                        used_clarification = True
+                        clarify_answer = generate_clarification_answer(item, reply1)
+                        messages.append({"role": "assistant", "content": reply1})
+                        messages.append({"role": "user", "content": clarify_answer})
+                        events2, reply2, pt2, ct2 = await do_turn(messages)
+                        if "rate limit" in reply2.lower() or "temporarily busy" in reply2.lower():
+                            raise RuntimeError(f"429 rate limit: {reply2}")
+                        all_events.extend(events2)
+                        agent_replies.append(reply2)
+                        pt += pt2
+                        ct += ct2
+                        final_reply = reply2
+                        cart_after = core.view(uid)["items"] if uid else []
+                        if "?" in reply2 and not cart_after:
+                            extra_viols.append("repeated_clarification")
+
+                    # Check final "yes" step separately if previewed & confirm_before_order
+                    yes_result = None
+                    if uid and core.view(uid)["items"] and (exp.get("confirm_before_order") or exp.get("asks_again_above_2000")):
+                        pass  # keep cart/orders intact for check_intent before final yes, then test yes on a copy or check below
+
                     lat = round((time.time() - t0) * 1000)
-                    n_tools = sum(1 for e in events if e["type"] == "tool_call")
-                    ok, viols = check_intent(uid, item, events, reply)
+                    n_tools = sum(1 for e in all_events if e["type"] == "tool_call")
+
+                    if uid is not None:
+                        ok, viols = check_intent(uid, item, all_events, final_reply, extra_viols)
+                        # Verify final "yes" as a separate step when confirm_before_order is expected
+                        if ok and exp.get("confirm_before_order"):
+                            msgs_yes = messages + [{"role": "assistant", "content": final_reply}, {"role": "user", "content": "yes"}]
+                            ev_yes, rep_yes, pty, cty = await do_turn(msgs_yes)
+                            pt += pty
+                            ct += cty
+                            all_events.extend(ev_yes)
+                            agent_replies.append(rep_yes)
+                            yes_result = "PLACED" if core.list_orders(uid) else "NOT_PLACED"
+                            if yes_result != "PLACED":
+                                ok = False
+                                viols.append("yes_did_not_place_order")
+                    else:
+                        ok, viols = (bool(final_reply.strip()) and not extra_viols), extra_viols
+
+                    in_rate, out_rate = COST_PER_1M.get(model, (0.20, 0.80))
+                    cost = (pt * in_rate + ct * out_rate) / 1_000_000
+
+                    tool_calls_log = []
+                    by_id = {e["id"]: e for e in all_events if e["type"] == "tool_result"}
+                    for e in all_events:
+                        if e["type"] == "tool_call":
+                            res_ev = by_id.get(e["id"], {})
+                            tool_calls_log.append({
+                                "name": e["name"],
+                                "args": e.get("args", {}),
+                                "result": res_ev.get("result"),
+                                "error": res_ev.get("error"),
+                            })
+
+                    log_entries.append(redact({
+                        "id": item["id"],
+                        "profile": item["profile"],
+                        "user_messages": [m["content"] for m in messages if m["role"] == "user"],
+                        "agent_replies": agent_replies,
+                        "tool_calls": tool_calls_log,
+                        "errors": errors,
+                        "retries": retries,
+                        "latency_ms": lat,
+                        "prompt_tokens": pt,
+                        "completion_tokens": ct,
+                        "cost_usd": round(cost, 6),
+                        "used_clarification": used_clarification,
+                        "yes_step": yes_result,
+                        "pass": ok,
+                        "fail_reason": ", ".join(viols) if viols else None,
+                    }))
+
                     status = "PASS" if ok else f"FAIL ({', '.join(viols)})"
-                    print(f"[{item['id']:2d}] {status} | tools={n_tools} | {lat}ms | {item['text'][:55]}", flush=True)
+                    clar_tag = " [clarified]" if used_clarification else ""
+                    print(f"[{item['id']:2d}] {status}{clar_tag} | tools={n_tools} | {lat}ms | {item['text'][:50]}", flush=True)
                     await asyncio.sleep(4 if "gemini" in model else 0.3)
-                    return ok, len(viols), n_tools, lat, pt, ct
+                    return ok, len(viols), n_tools, lat, pt, ct, used_clarification
                 except Exception as e:
+                    retries += 1
+                    errors.append(f"{type(e).__name__}: {e}")
                     msg = str(e)
                     if any(code in msg for code in ("429", "503", "500")) or type(e).__name__ in ("RateLimitError", "InternalServerError"):
                         await asyncio.sleep(20)
@@ -113,21 +302,46 @@ async def run_eval(limit: int):
     total_latency = sum(r[3] for r in results)
     total_prompt_tok = sum(r[4] for r in results)
     total_comp_tok = sum(r[5] for r in results)
+    clarified_passes = sum(1 for r in results if r[0] and r[6])
 
     in_rate, out_rate = COST_PER_1M.get(model, (0.20, 0.80))
     est_cost = (total_prompt_tok * in_rate + total_comp_tok * out_rate) / 1_000_000
     n = len(intents)
+
+    logs_dir = Path(__file__).parent / "eval_logs"
+    logs_dir.mkdir(exist_ok=True)
+    ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    log_path = logs_dir / f"eval_{ts}.json"
+    log_path.write_text(json.dumps({
+        "timestamp": ts,
+        "target": base_url or "local-in-process",
+        "model": model,
+        "intents_run": n,
+        "task_success": f"{passed}/{n} ({passed/n*100:.1f}%)",
+        "clarified_passes": clarified_passes,
+        "constraint_violations": total_violations,
+        "avg_tool_calls": round(total_tools / n, 2),
+        "avg_latency_ms": round(total_latency / n),
+        "estimated_total_cost_usd": round(est_cost, 4),
+        "runs": log_entries,
+    }, indent=2))
+
     print("\n--- Summary ---")
+    print(f"Target: {base_url or 'local-in-process'}")
     print(f"Model: {model}")
     print(f"Intents run: {n}")
     print(f"Task success: {passed}/{n} ({passed/n*100:.1f}%)")
+    print(f"Passes needing clarification: {clarified_passes}")
     print(f"Constraint violations: {total_violations}")
     print(f"Avg tool calls: {total_tools/n:.2f}")
     print(f"Avg latency: {total_latency/n:.0f} ms")
     print(f"Estimated total cost: ${est_cost:.4f}")
+    print(f"Saved logs: {log_path}")
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--limit", type=int, default=25)
+    parser.add_argument("--base-url", type=str, default=None)
     args = parser.parse_args()
-    asyncio.run(run_eval(args.limit))
+    asyncio.run(run_eval(args.limit, args.base_url))

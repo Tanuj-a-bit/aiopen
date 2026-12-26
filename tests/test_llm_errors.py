@@ -54,3 +54,16 @@ def test_groq_stays_primary_when_other_keys_exist(monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", "g")
     monkeypatch.setenv("GROQ_API_KEY", "q")
     assert agent.resolve_llm_config()[::2] == ("q", "openai/gpt-oss-120b")
+
+
+def test_rotates_across_multiple_groq_keys(monkeypatch):
+    for env in ("LLM_API_KEY", "GOOGLE_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY"):
+        monkeypatch.delenv(env, raising=False)
+    monkeypatch.setenv("GROQ_API_KEYS", "q1,q2")
+    monkeypatch.setenv("GROQ_API_KEY", "q1")
+    monkeypatch.setattr(agent, "AsyncOpenAI", fake_llm({"q1"}))
+
+    async def collect():
+        return [e async for e in agent.stream_chat(1, [{"role": "user", "content": "hello"}])]
+    events = asyncio.run(collect())
+    assert "".join(e["text"] for e in events if e["type"] == "token") == "hi"
