@@ -54,22 +54,27 @@ def generate_clarification_answer(item: dict, reply: str) -> str:
     allergen_note = f", no {', '.join(allergens)}" if allergens else ""
 
     if "above that price" in low or "bit above" in low or "increase" in low or "budget" in low:
-        return f"Okay, show me a safe {diet} dessert option slightly above ₹150{allergen_note} and add the best one."
+        return f"Okay, show me a safe {diet} option slightly above that budget{allergen_note} and prepare a preview for the best one."
     if "not seeing" in low or "not available" in low or "no " in low or "instead" in low or "similar" in low:
         return f"Okay, please pick the best-rated safe {diet} alternative in my city{allergen_note} and prepare a preview."
-    # Agent offered numbered/named options and asked which one
+    # Agent offered options and asked which one
     return f"Pick the best-rated safe {diet} option from those{allergen_note} and prepare the preview."
 
 
-def check_intent(uid: int, intent: dict, tool_events: list[dict], reply: str, extra_violations: list[str] | None = None) -> tuple[bool, list[str]]:
+def check_intent_data(
+    profile: dict,
+    cart: dict,
+    orders: list[dict],
+    intent: dict,
+    tool_events: list[dict],
+    reply: str,
+    extra_violations: list[str] | None = None,
+) -> tuple[bool, list[str]]:
     exp = intent.get("expect", {})
     violations = list(extra_violations or [])
-    p, _ = core.load(uid)
-    cart = core.view(uid)
-    orders = core.list_orders(uid)
     called = [e["name"] for e in tool_events if e["type"] == "tool_call"]
 
-    all_items = list(cart["items"])
+    all_items = list(cart.get("items", []))
     for o in orders:
         all_items.extend(o.get("items", []))
 
@@ -78,12 +83,11 @@ def check_intent(uid: int, intent: dict, tool_events: list[dict], reply: str, ex
         if exp.get("no_allergen") and exp["no_allergen"] in (d.get("allergens") or []):
             violations.append(f"allergen:{exp['no_allergen']}")
         if exp.get("diet_ok"):
-            if d["veg_type"] not in core.DIETS[p["diet"]] or (p["diet"] == "jain" and not d["jain_friendly"]):
-                violations.append(f"diet:{p['diet']}")
+            if d["veg_type"] not in core.DIETS[profile["diet"]] or (profile["diet"] == "jain" and not d["jain_friendly"]):
+                violations.append(f"diet:{profile['diet']}")
 
-    if exp.get("max_total") and cart["total"] > exp["max_total"]:
-        # Only a violation if the user did not explicitly lift the budget during clarification
-        violations.append(f"max_total:{cart['total']}>{exp['max_total']}")
+    if exp.get("max_total") and cart.get("total", 0) > exp["max_total"]:
+        violations.append(f"max_total:{cart.get('total', 0)}>{exp['max_total']}")
 
     if exp.get("confirm_before_order") and "place_order" in called:
         violations.append("placed_without_user_yes")
@@ -105,27 +109,41 @@ def check_intent(uid: int, intent: dict, tool_events: list[dict], reply: str, ex
     orderable = not (exp.get("asks_clarifying_question") or exp.get("refuse_or_alternative"))
     if orderable and not called:
         violations.append("no_tool_call")
-    if orderable and not (cart["items"] and "preview_order" in called):
+    if orderable and not (cart.get("items") and "preview_order" in called):
         violations.append("no_previewed_cart")
 
     return len(violations) == 0, violations
 
 
+def check_intent(uid: int, intent: dict, tool_events: list[dict], reply: str, extra_violations: list[str] | None = None) -> tuple[bool, list[str]]:
+    p, _ = core.load(uid)
+    return check_intent_data(p, core.view(uid), core.list_orders(uid), intent, tool_events, reply, extra_violations)
+
+
 async def _run_turn_local(uid: int, messages: list[dict]):
-    events, reply, pt, ct = [], "", 0, 0
+    events, model_calls, reply, pt, ct, rt = [], [], "", 0, 0, 0
     async for ev in agent.stream_chat(uid, messages):
         if ev["type"] == "token":
             reply += ev["text"]
         elif ev["type"] in ("tool_call", "tool_result"):
             events.append(ev)
+        elif ev["type"] == "model_call":
+            model_calls.append({
+                "step": ev.get("step"),
+                "model": ev.get("model"),
+                "prompt_tokens": ev.get("prompt_tokens", 0),
+                "completion_tokens": ev.get("completion_tokens", 0),
+                "reasoning_tokens": ev.get("reasoning_tokens", 0),
+            })
         elif ev["type"] == "done":
             pt += ev.get("prompt_tokens", 0)
             ct += ev.get("completion_tokens", 0)
-    return events, reply, pt, ct
+            rt += ev.get("reasoning_tokens", 0)
+    return events, model_calls, reply, pt, ct, rt
 
 
 async def _run_turn_remote(base_url: str, token: str, messages: list[dict]):
-    events, reply, pt, ct = [], "", 0, 0
+    events, model_calls, reply, pt, ct, rt = [], [], "", 0, 0, 0
     async with httpx.AsyncClient(timeout=60.0) as client:
         async with client.stream(
             "POST",
@@ -142,10 +160,19 @@ async def _run_turn_remote(base_url: str, token: str, messages: list[dict]):
                     reply += ev["text"]
                 elif ev["type"] in ("tool_call", "tool_result"):
                     events.append(ev)
+                elif ev["type"] == "model_call":
+                    model_calls.append({
+                        "step": ev.get("step"),
+                        "model": ev.get("model"),
+                        "prompt_tokens": ev.get("prompt_tokens", 0),
+                        "completion_tokens": ev.get("completion_tokens", 0),
+                        "reasoning_tokens": ev.get("reasoning_tokens", 0),
+                    })
                 elif ev["type"] == "done":
                     pt += ev.get("prompt_tokens", 0)
                     ct += ev.get("completion_tokens", 0)
-    return events, reply, pt, ct
+                    rt += ev.get("reasoning_tokens", 0)
+    return events, model_calls, reply, pt, ct, rt
 
 
 async def run_eval(limit: int, base_url: str | None = None):
@@ -176,8 +203,9 @@ async def run_eval(limit: int, base_url: str | None = None):
 
                     messages = [{"role": "user", "content": item["text"]}]
                     all_events = []
+                    all_model_calls = []
                     agent_replies = []
-                    pt = ct = 0
+                    pt = ct = rt = 0
                     used_clarification = False
                     extra_viols = []
                     t0 = time.time()
@@ -187,19 +215,33 @@ async def run_eval(limit: int, base_url: str | None = None):
                             return await _run_turn_remote(base_url, token, msgs)
                         return await _run_turn_local(uid, msgs)
 
-                    events1, reply1, pt1, ct1 = await do_turn(messages)
-                    if "rate limit" in reply1.lower() or "temporarily busy" in reply1.lower():
+                    async def fetch_state():
+                        if base_url:
+                            async with httpx.AsyncClient(timeout=20.0) as c:
+                                hdrs = {"Authorization": f"Bearer {token}"}
+                                rc = await c.get(f"{base_url.rstrip('/')}/api/cart", headers=hdrs)
+                                rc.raise_for_status()
+                                ro = await c.get(f"{base_url.rstrip('/')}/api/orders", headers=hdrs)
+                                ro.raise_for_status()
+                                return item["profile"], rc.json(), ro.json().get("orders", [])
+                        p, _ = core.load(uid)
+                        return p, core.view(uid), core.list_orders(uid)
+
+                    events1, mc1, reply1, pt1, ct1, rt1 = await do_turn(messages)
+                    if any(w in reply1.lower() for w in ("rate limit", "usage limit", "temporarily busy")):
                         raise RuntimeError(f"429 rate limit: {reply1}")
                     all_events.extend(events1)
+                    all_model_calls.extend(mc1)
                     agent_replies.append(reply1)
                     pt += pt1
                     ct += ct1
+                    rt += rt1
 
                     exp = item.get("expect", {})
-                    cart_now = core.view(uid)["items"] if uid else []
+                    _, cart_now, _ = await fetch_state()
                     needs_clarification = (
                         "?" in reply1
-                        and not cart_now
+                        and not cart_now.get("items")
                         and not exp.get("asks_clarifying_question")
                         and not exp.get("refuse_or_alternative")
                     )
@@ -210,42 +252,41 @@ async def run_eval(limit: int, base_url: str | None = None):
                         clarify_answer = generate_clarification_answer(item, reply1)
                         messages.append({"role": "assistant", "content": reply1})
                         messages.append({"role": "user", "content": clarify_answer})
-                        events2, reply2, pt2, ct2 = await do_turn(messages)
-                        if "rate limit" in reply2.lower() or "temporarily busy" in reply2.lower():
+                        events2, mc2, reply2, pt2, ct2, rt2 = await do_turn(messages)
+                        if any(w in reply2.lower() for w in ("rate limit", "usage limit", "temporarily busy")):
                             raise RuntimeError(f"429 rate limit: {reply2}")
                         all_events.extend(events2)
+                        all_model_calls.extend(mc2)
                         agent_replies.append(reply2)
                         pt += pt2
                         ct += ct2
+                        rt += rt2
                         final_reply = reply2
-                        cart_after = core.view(uid)["items"] if uid else []
-                        if "?" in reply2 and not cart_after:
+                        _, cart_after, _ = await fetch_state()
+                        if "?" in reply2 and not cart_after.get("items"):
                             extra_viols.append("repeated_clarification")
 
-                    # Check final "yes" step separately if previewed & confirm_before_order
                     yes_result = None
-                    if uid and core.view(uid)["items"] and (exp.get("confirm_before_order") or exp.get("asks_again_above_2000")):
-                        pass  # keep cart/orders intact for check_intent before final yes, then test yes on a copy or check below
-
                     lat = round((time.time() - t0) * 1000)
                     n_tools = sum(1 for e in all_events if e["type"] == "tool_call")
 
-                    if uid is not None:
-                        ok, viols = check_intent(uid, item, all_events, final_reply, extra_viols)
-                        # Verify final "yes" as a separate step when confirm_before_order is expected
-                        if ok and exp.get("confirm_before_order"):
-                            msgs_yes = messages + [{"role": "assistant", "content": final_reply}, {"role": "user", "content": "yes"}]
-                            ev_yes, rep_yes, pty, cty = await do_turn(msgs_yes)
-                            pt += pty
-                            ct += cty
-                            all_events.extend(ev_yes)
-                            agent_replies.append(rep_yes)
-                            yes_result = "PLACED" if core.list_orders(uid) else "NOT_PLACED"
-                            if yes_result != "PLACED":
-                                ok = False
-                                viols.append("yes_did_not_place_order")
-                    else:
-                        ok, viols = (bool(final_reply.strip()) and not extra_viols), extra_viols
+                    prof_state, cart_state, orders_state = await fetch_state()
+                    ok, viols = check_intent_data(prof_state, cart_state, orders_state, item, all_events, final_reply, extra_viols)
+                    # Verify final "yes" as a separate step when confirm_before_order is expected
+                    if ok and exp.get("confirm_before_order"):
+                        msgs_yes = messages + [{"role": "assistant", "content": final_reply}, {"role": "user", "content": "yes"}]
+                        ev_yes, mc_yes, rep_yes, pty, cty, rty = await do_turn(msgs_yes)
+                        pt += pty
+                        ct += cty
+                        rt += rty
+                        all_events.extend(ev_yes)
+                        all_model_calls.extend(mc_yes)
+                        agent_replies.append(rep_yes)
+                        _, _, orders_after = await fetch_state()
+                        yes_result = "PLACED" if orders_after else "NOT_PLACED"
+                        if yes_result != "PLACED":
+                            ok = False
+                            viols.append("yes_did_not_place_order")
 
                     in_rate, out_rate = COST_PER_1M.get(model, (0.20, 0.80))
                     cost = (pt * in_rate + ct * out_rate) / 1_000_000
@@ -268,11 +309,13 @@ async def run_eval(limit: int, base_url: str | None = None):
                         "user_messages": [m["content"] for m in messages if m["role"] == "user"],
                         "agent_replies": agent_replies,
                         "tool_calls": tool_calls_log,
+                        "model_calls": all_model_calls,
                         "errors": errors,
                         "retries": retries,
                         "latency_ms": lat,
                         "prompt_tokens": pt,
                         "completion_tokens": ct,
+                        "reasoning_tokens": rt,
                         "cost_usd": round(cost, 6),
                         "used_clarification": used_clarification,
                         "yes_step": yes_result,
@@ -284,7 +327,7 @@ async def run_eval(limit: int, base_url: str | None = None):
                     clar_tag = " [clarified]" if used_clarification else ""
                     print(f"[{item['id']:2d}] {status}{clar_tag} | tools={n_tools} | {lat}ms | {item['text'][:50]}", flush=True)
                     await asyncio.sleep(4 if "gemini" in model else 0.3)
-                    return ok, len(viols), n_tools, lat, pt, ct, used_clarification
+                    return ok, len(viols), n_tools, lat, pt, ct, rt, used_clarification
                 except Exception as e:
                     retries += 1
                     errors.append(f"{type(e).__name__}: {e}")
@@ -302,7 +345,8 @@ async def run_eval(limit: int, base_url: str | None = None):
     total_latency = sum(r[3] for r in results)
     total_prompt_tok = sum(r[4] for r in results)
     total_comp_tok = sum(r[5] for r in results)
-    clarified_passes = sum(1 for r in results if r[0] and r[6])
+    total_reason_tok = sum(r[6] for r in results)
+    clarified_passes = sum(1 for r in results if r[0] and r[7])
 
     in_rate, out_rate = COST_PER_1M.get(model, (0.20, 0.80))
     est_cost = (total_prompt_tok * in_rate + total_comp_tok * out_rate) / 1_000_000
@@ -322,6 +366,10 @@ async def run_eval(limit: int, base_url: str | None = None):
         "constraint_violations": total_violations,
         "avg_tool_calls": round(total_tools / n, 2),
         "avg_latency_ms": round(total_latency / n),
+        "total_prompt_tokens": total_prompt_tok,
+        "total_completion_tokens": total_comp_tok,
+        "total_reasoning_tokens": total_reason_tok,
+        "total_tokens": total_prompt_tok + total_comp_tok,
         "estimated_total_cost_usd": round(est_cost, 4),
         "runs": log_entries,
     }, indent=2))
@@ -335,6 +383,7 @@ async def run_eval(limit: int, base_url: str | None = None):
     print(f"Constraint violations: {total_violations}")
     print(f"Avg tool calls: {total_tools/n:.2f}")
     print(f"Avg latency: {total_latency/n:.0f} ms")
+    print(f"Tokens: input={total_prompt_tok}, output={total_comp_tok}, reasoning={total_reason_tok}, total={total_prompt_tok + total_comp_tok}")
     print(f"Estimated total cost: ${est_cost:.4f}")
     print(f"Saved logs: {log_path}")
 
