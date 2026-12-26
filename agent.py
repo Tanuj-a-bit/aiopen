@@ -203,8 +203,11 @@ _UNVERIFIED_ALLERGEN_RE = re.compile(
     re.I,
 )
 _MAX_TOTAL_RE = re.compile(
-    r"(?:under|below|within|less than|not more than|no more than|up\s*to|max(?:imum)?(?:\s+of)?|budget(?:\s+(?:is|of))?)\s*(?:rs\.?|inr|₹)?\s*(\d{1,3}(?:,\d{3})+|\d{2,5})\b(?!\s*(?:min(?:ute)?s?|hrs?|hours?|km|people|persons|guests|pax|members|folks|plates|servings)\b)"
-    r"|(?:rs\.?|inr|₹)?\s*(\d{1,3}(?:,\d{3})+|\d{2,5})\s*(?:ke\s+andar|ke\s+niche|ke\s+neeche|se\s+kam|tak|max)\b",
+    r"(?:under|below|within|less than|not more than|no more than|up\s*to|max(?:imum)?(?:\s+of)?|"
+    r"budget(?:\s+(?:is|of))?|(?:raise|increase|set)(?:\s+(?:it|my\s+budget|the\s+budget|budget))?\s+to|"
+    r"make(?:\s+(?:my|the))?\s+budget)\s*(?:rs\.?|inr|₹)?\s*(\d{1,3}(?:,\d{3})+|\d{2,5})\b"
+    r"(?!\s*(?:min(?:ute)?s?|hrs?|hours?|km|people|persons|guests|pax|members|folks|plates|servings)\b)"
+    r"|(?:rs\.?|inr|₹)?\s*(\d{1,3}(?:,\d{3})+|\d{2,5})\s*(?:ke\s+andar|ke\s+niche|ke\s+neeche|se\s+kam|tak|max|is\s+fine|is\s+ok(?:ay)?|works|chalega)\b",
     re.I,
 )
 
@@ -325,6 +328,28 @@ def extract_unverified_allergens(messages: list[dict[str, Any]]) -> list[str]:
 def dish_price_limit(last_user: str) -> int | None:
     m = _ADD_DISH.search(last_user) and _MAX_TOTAL_RE.search(last_user)
     return int((m.group(1) or m.group(2)).replace(",", "")) if m else None
+
+
+_BROWSE_RE = re.compile(r"\b(browse|show\s+(?:me\s+)?(?:options|dishes|menu|suggestions)|suggest|what(?:'s| is)\s+good|recommend)\b", re.I)
+_GREETING_RE = re.compile(r"\s*(?:hi|hello|hey|hii|namaste|good\s+(?:morning|afternoon|evening)|how\s+are\s+you|who\s+are\s+you|help)[!.\s?]*", re.I)
+_CLEAR_CUE_RE = re.compile(
+    r"\b(veg|vegetarian|non[-\s]?veg|jain|eggetarian|spicy|teekha|tikha|mild|sweet|dessert|meetha|"
+    r"biryani|dosa|paneer|chicken|mutton|fish|prawn|noodles|fried\s+rice|momos|chaat|thali|curry|"
+    r"north\s+indian|south\s+indian|chinese|street\s+food|healthy|snacks|breakfast|lunch|dinner)\b",
+    re.I,
+)
+
+
+def is_browse_request(text: str) -> bool:
+    return bool(_BROWSE_RE.search(text or ""))
+
+
+def is_clear_request(text: str, stated_max: int | None, stated_allergens: list[str]) -> bool:
+    if stated_max is not None or bool(stated_allergens):
+        return True
+    if _MAX_ETA_RE.search(text or "") or extract_named_dish(text or ""):
+        return True
+    return bool(_CLEAR_CUE_RE.search(text or ""))
 
 _MAX_ETA_RE = re.compile(
     r"\b(?:in|within|under|less than|arrives?\s+in|deliver(?:y|ed)?\s+(?:in|within)|max(?:imum)?\s+eta(?:\s+of)?)\s*(\d{1,3})\s*(?:min(?:ute)?s?)\b"
@@ -477,7 +502,7 @@ class DirectToolExecutor:
 
     async def call(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         if name == "search_restaurants":
-            return {"dishes": core.search(self.uid, **{**args, "limit": 8})}
+            return core.search_detailed(self.uid, **{**args, "limit": 8})
         if name == "get_menu":
             return {"dishes": core.search(self.uid, restaurant_id=args["restaurant_id"],
                                           avoid_allergens=args.get("avoid_allergens"), limit=50)}
@@ -573,6 +598,9 @@ class AgentState(TypedDict):
     prompt_tokens: int
     completion_tokens: int
     reasoning_tokens: int
+    prior_questions: int
+    last_search_had_results: bool
+    cart_updated: bool
 
 
 def build_agent_graph(client: AsyncOpenAI, model: str, exe: Any, uid: int, max_steps: int,
@@ -581,6 +609,16 @@ def build_agent_graph(client: AsyncOpenAI, model: str, exe: Any, uid: int, max_s
 
     async def model_node(state: AgentState) -> AgentState:
         providers = [(client, model), *(fallbacks or [])]
+        force_tool = (
+            not is_browse_request(state["last_user"])
+            and not re.search(r"\b(track|status|cancel|view cart|show cart)\b", state["last_user"], re.I)
+            and (
+                (state["steps"] == 0 and (state["prior_questions"] >= 1 or is_clear_request(state["last_user"], state["stated_max"], state["stated_allergens"])))
+                or (state["steps"] >= 1 and state["last_search_had_results"] and not state["cart_updated"]
+                    and (state["prior_questions"] >= 1 or is_clear_request(state["last_user"], state["stated_max"], state["stated_allergens"])))
+            )
+        )
+        tc_mode = "required" if force_tool else "auto"
         for n, (llm, name) in enumerate(providers):
             messages = state["convo"]
             if "gemini" not in name:  # other providers reject Gemini's extra field
@@ -591,7 +629,7 @@ def build_agent_graph(client: AsyncOpenAI, model: str, exe: Any, uid: int, max_s
                     model=name,
                     messages=messages,
                     tools=TOOLS,
-                    tool_choice="auto",
+                    tool_choice=tc_mode,
                     temperature=0.2,
                     stream=True,
                     stream_options={"include_usage": True},
@@ -599,6 +637,8 @@ def build_agent_graph(client: AsyncOpenAI, model: str, exe: Any, uid: int, max_s
                 )
                 break
             except APIError as e:
+                if tc_mode == "required":
+                    tc_mode = "auto"
                 if n == len(providers) - 1:
                     raise
                 logging.warning("LLM %s failed (%s), trying the next provider", name, type(e).__name__)
@@ -683,6 +723,8 @@ def build_agent_graph(client: AsyncOpenAI, model: str, exe: Any, uid: int, max_s
         events: list[dict[str, Any]] = []
         pending_cid = state["pending_cid"]
         tool_call_count = state["tool_call_count"]
+        last_search_had_results = state["last_search_had_results"]
+        cart_updated = state["cart_updated"]
 
         for i, tc in enumerate(state["pending_tool_calls"]):
             tc_id = tc["id"] or f"call_{i}"
@@ -719,10 +761,16 @@ def build_agent_graph(client: AsyncOpenAI, model: str, exe: Any, uid: int, max_s
                     if args.get("quantity", 1) != 0:
                         verify_named_dish_match(state["convo"], args.get("dish_id", ""))
                     res = await edit_cart(exe, uid, args, plan)
+                    cart_updated = True
                 else:
                     res = await exe.call(name, args)
+                if name == "search_restaurants":
+                    last_search_had_results = bool(res.get("dishes"))
+                    if not last_search_had_results:
+                        res = {**res, "diagnostic": core.diagnose_no_match(uid, **{k: v for k, v in args.items() if k != "limit"})}
                 if name == "get_menu" and plan["exclude"]:
                     res = {**res, "dishes": [d for d in res["dishes"] if core.base_name(d["name"]) not in plan["exclude"]]}
+                    last_search_had_results = bool(res.get("dishes"))
                 err = None
             except Exception as e:
                 res = {"error": str(e)}
@@ -752,6 +800,8 @@ def build_agent_graph(client: AsyncOpenAI, model: str, exe: Any, uid: int, max_s
             "events": events,
             "pending_cid": pending_cid,
             "tool_call_count": tool_call_count,
+            "last_search_had_results": last_search_had_results,
+            "cart_updated": cart_updated,
         }
 
     def route_after_model(state: AgentState) -> str:
@@ -844,6 +894,22 @@ async def stream_chat(
     if stated_max is None:
         core.lift_limit(uid)  # the cart remembers the old limit otherwise
 
+    if not _GREETING_RE.fullmatch(last_user) and not re.search(r"\b(track|status|cancel|where is my order)\b", last_user, re.I):
+        city = core.get_profile(uid)["city"]
+        city_status = core.city_open_status(city)
+        if not city_status["open"]:
+            t0 = time.time()
+            next_open = city_status["next_open"]
+            when = f" They next open at {next_open}." if next_open else ""
+            text = (
+                f"Abhi {city} mein sabhi restaurants closed hain.{f' Next opening {next_open} baje hai.' if next_open else ''}"
+                if hinglish
+                else f"All restaurants in {city} are closed right now.{when}"
+            )
+            yield {"type": "token", "text": text}
+            yield {"type": "done", "tool_calls": 0, "latency_ms": round((time.time() - t0) * 1000), "model": "none"}
+            return
+
     # A cuisine tap needs no model call, so it also works when the AI is rate limited
     if asked_for := choices.asked_cuisine(last_user):
         t0 = time.time()
@@ -907,6 +973,9 @@ async def stream_chat(
         "prompt_tokens": 0,
         "completion_tokens": 0,
         "reasoning_tokens": 0,
+        "prior_questions": sum(1 for m in messages if m.get("role") == "assistant" and "?" in str(m.get("content", ""))),
+        "last_search_had_results": False,
+        "cart_updated": False,
     }
 
     final_state = initial_state

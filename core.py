@@ -644,6 +644,21 @@ def is_open(r):
     a, b = r["open_hours"].split("-")
     return r["is_open"] and (a <= now < b if a < b else now >= a or now < b)
 
+
+def city_open_status(city: str) -> dict:
+    """Check whether any restaurant in `city` is open right now; if not, return the next opening time."""
+    now = datetime.now(timezone(timedelta(hours=5, minutes=30))).strftime("%H:%M")
+    city_rs = [r for r in R.values() if r["city"].lower() == (city or "").lower()]
+    open_now = [r for r in city_rs if is_open(r)]
+    if open_now:
+        return {"open": True, "count": len(open_now), "next_open": None}
+    opens = sorted({r["open_hours"].split("-")[0] for r in city_rs if r.get("is_open")})
+    if not opens:
+        return {"open": False, "count": 0, "next_open": None}
+    upcoming = [t for t in opens if t > now]
+    next_open = upcoming[0] if upcoming else opens[0]
+    return {"open": False, "count": 0, "next_open": next_open}
+
 def _validate_coords(lat, lng):
     if lat is not None and not (-90 <= float(lat) <= 90):
         raise ValueError("Latitude must be between -90 and 90")
@@ -772,6 +787,56 @@ def search(uid, query=None, cuisine=None, max_price=None, min_rating=None, max_e
            min_spice=None, max_spice=None, veg_only=False, avoid_allergens=None, restaurant_id=None, limit=8, exclude_names=None):
     return search_detailed(uid, query, cuisine, max_price, min_rating, max_eta,
                            min_spice, max_spice, veg_only, avoid_allergens, restaurant_id, limit, exclude_names)["dishes"]
+
+
+def diagnose_no_match(uid, query=None, cuisine=None, max_price=None, min_rating=None, max_eta=None,
+                      min_spice=None, max_spice=None, veg_only=False, avoid_allergens=None, exclude_names=None):
+    """Find which non-safety constraint blocked all matches and return one safe open option (never relaxing diet/allergens)."""
+    base = dict(query=query, cuisine=cuisine, max_price=max_price, min_rating=min_rating, max_eta=max_eta,
+                min_spice=min_spice, max_spice=max_spice, veg_only=veg_only,
+                avoid_allergens=avoid_allergens, exclude_names=exclude_names, limit=1)
+    checks = []
+    if max_price is not None:
+        checks.append(("max_price", f"price under ₹{max_price}", {**base, "max_price": None}))
+    if max_eta is not None:
+        checks.append(("max_eta", f"delivery under {max_eta} min", {**base, "max_eta": None}))
+    if min_spice is not None or max_spice is not None:
+        checks.append(("spice", "spice level", {**base, "min_spice": None, "max_spice": None}))
+    if cuisine:
+        checks.append(("cuisine", f"cuisine '{cuisine}'", {**base, "cuisine": None}))
+    if query:
+        checks.append(("query", f"'{query}'", {**base, "query": None}))
+    for key, label, relaxed in checks:
+        hits = search_detailed(uid, **relaxed)["dishes"]
+        if hits:
+            d = hits[0]
+            return {
+                "blocking": label,
+                "key": key,
+                "option": d,
+                "message": (
+                    f"Nothing matched because of {label}. "
+                    f"Closest safe option: {d['name']} from {d['restaurant']} (₹{d['price']}, {d['eta_minutes']} min)."
+                ),
+            }
+    any_safe = search_detailed(uid, avoid_allergens=avoid_allergens, limit=1)["dishes"]
+    if any_safe:
+        d = any_safe[0]
+        return {
+            "blocking": "combined filters",
+            "key": "filters",
+            "option": d,
+            "message": (
+                f"No dishes matched all filters together. "
+                f"Safe option available now: {d['name']} from {d['restaurant']} (₹{d['price']}, {d['eta_minutes']} min)."
+            ),
+        }
+    return {
+        "blocking": "diet and allergen restrictions",
+        "key": "safety",
+        "option": None,
+        "message": "No open dishes match your diet and allergen restrictions right now.",
+    }
 
 def base_name(name):
     """'Dabeli (Large)' and 'Dabeli (Regular)' are the same dish to a person."""
