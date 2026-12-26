@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 import httpx
 from typing import Any, AsyncIterator, TypedDict
 import httpx
+from langgraph.config import get_stream_writer
 from langgraph.graph import END, StateGraph
 from openai import APIError, AsyncOpenAI, RateLimitError
 import choices
@@ -518,7 +519,7 @@ def build_agent_graph(client: AsyncOpenAI, model: str, exe: Any, uid: int, max_s
             delta = chunk.choices[0].delta
             if delta.content:
                 assistant_text += delta.content
-                events.append({"type": "token", "text": delta.content})
+                get_stream_writer()({"type": "token", "text": delta.content})
             if delta.tool_calls:
                 for tc in delta.tool_calls:
                     idx = tc.index if tc.index is not None else 0
@@ -582,7 +583,8 @@ def build_agent_graph(client: AsyncOpenAI, model: str, exe: Any, uid: int, max_s
                 args = {}
             args = {k: v for k, v in args.items() if v is not None}
             tool_call_count += 1
-            events.append({"type": "tool_call", "id": tc_id, "name": name, "args": args})
+            emit = get_stream_writer()
+            emit({"type": "tool_call", "id": tc_id, "name": name, "args": args})
 
             try:
                 if name == "place_order":
@@ -612,20 +614,20 @@ def build_agent_graph(client: AsyncOpenAI, model: str, exe: Any, uid: int, max_s
                 res = {"error": str(e)}
                 err = str(e)
 
-            events.append({"type": "tool_result", "id": tc_id, "name": name, "result": res, "error": err})
+            emit({"type": "tool_result", "id": tc_id, "name": name, "result": res, "error": err})
             if name in ("add_to_cart", "view_cart", "preview_order") and not err:
-                events.append({"type": "cart", "cart": res})
+                emit({"type": "cart", "cart": res})
             if name == "place_order" and not err and res.get("status") == "PLACED":
-                events.append({"type": "order", "order": res})
-                events.append({"type": "cart", "cart": core.view(uid)})
+                emit({"type": "order", "order": res})
+                emit({"type": "cart", "cart": core.view(uid)})
 
             if name == "add_to_cart" and not err and res["items"]:
                 # Preview in code: one less model round trip
                 tool_call_count += 1
-                events.append({"type": "tool_call", "id": f"{tc_id}_p", "name": "preview_order", "args": {}})
+                emit({"type": "tool_call", "id": f"{tc_id}_p", "name": "preview_order", "args": {}})
                 res = await exe.call("preview_order", {})
-                events.append({"type": "tool_result", "id": f"{tc_id}_p", "name": "preview_order", "result": res, "error": None})
-                events.append({"type": "cart", "cart": res})
+                emit({"type": "tool_result", "id": f"{tc_id}_p", "name": "preview_order", "result": res, "error": None})
+                emit({"type": "cart", "cart": res})
 
             convo.append({"role": "tool", "tool_call_id": tc_id, "content": json.dumps(res)})
 
@@ -776,17 +778,21 @@ async def stream_chat(
     found, changed, reply = [], False, ""
     searched, failed = False, False
     try:
-        async for update in graph.astream(initial_state, stream_mode="updates"):
-            for node_state in update.values():
-                final_state = node_state
-                for ev in node_state.get("events", []):
-                    if ev["type"] == "token":
-                        reply += ev["text"]
-                    if ev["type"] == "cart":
-                        changed = True
-                    if ev.get("name") in ("search_restaurants", "get_menu") and ev["type"] == "tool_result" and not ev["error"]:
-                        found, searched = found + ev["result"]["dishes"], True
-                    yield ev
+        async for mode, payload in graph.astream(initial_state, stream_mode=["custom", "updates"]):
+            if mode == "custom":
+                ev = payload
+                if ev["type"] == "token":
+                    reply += ev["text"]
+                if ev["type"] == "cart":
+                    changed = True
+                if ev.get("name") in ("search_restaurants", "get_menu") and ev["type"] == "tool_result" and not ev["error"]:
+                    found, searched = found + ev["result"]["dishes"], True
+                yield ev
+            elif mode == "updates":
+                for node_state in payload.values():
+                    final_state = node_state
+                    for ev in node_state.get("events", []):
+                        yield ev
     except APIError as e:
         failed = True
         logging.warning("LLM request failed: %s", e)

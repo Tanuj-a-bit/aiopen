@@ -29,3 +29,33 @@ def test_search_buttons():
     opts = choices.from_search(uid, found, found[0]["name"])
     assert opts[-1]["send"] == "keep my cart"
     print([o["label"] for o in opts])
+
+
+def test_tokens_stream_before_node_finishes(monkeypatch):
+    uid = core.auth(core.make_user({"diet": "veg", "allergens": [], "city": "Bengaluru", "budget": 500}))
+    gate = asyncio.Event()
+
+    class FakeClient:
+        def __init__(self, **_):
+            async def create(**_):
+                async def chunks():
+                    d1 = type("D", (), {"content": "Hello ", "tool_calls": None})()
+                    yield type("C", (), {"usage": None, "choices": [type("Ch", (), {"delta": d1})()]})()
+                    await gate.wait()
+                    d2 = type("D", (), {"content": "world", "tool_calls": None})()
+                    yield type("C", (), {"usage": None, "choices": [type("Ch", (), {"delta": d2})()]})()
+                return chunks()
+            self.chat = type("Ct", (), {"completions": type("Co", (), {"create": staticmethod(create)})})
+
+    monkeypatch.setattr(agent, "AsyncOpenAI", FakeClient)
+    monkeypatch.setattr(agent, "resolve_llm_config", lambda o=None: ("k", None, "m"))
+
+    async def run():
+        it = agent.stream_chat(uid, [{"role": "user", "content": "hi"}])
+        first = await asyncio.wait_for(anext(it), timeout=1.0)
+        assert first == {"type": "token", "text": "Hello "}
+        gate.set()
+        rest = [ev async for ev in it]
+        assert any(ev == {"type": "token", "text": "world"} for ev in rest)
+
+    asyncio.run(run())
