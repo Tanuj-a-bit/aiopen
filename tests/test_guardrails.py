@@ -70,6 +70,24 @@ def test_missed_allergies_and_negative_cases():
     assert agent.extract_stated_limits([{"role": "user", "content": "mujhe peanut se allergy hai"}])[0] == ["peanut"]
     assert agent.extract_stated_limits([{"role": "user", "content": "I love peanut chikki"}])[0] == []
 
+
+def test_task5_time_people_allergies_and_unverified_allergen():
+    import asyncio, agent
+    assert agent.extract_stated_limits([{"role": "user", "content": "deliver within 45"}])[1] is None
+    assert agent.extract_stated_limits([{"role": "user", "content": "for under 25 people"}])[1] is None
+    assert agent.extract_stated_limits([{"role": "user", "content": "I can't have peanuts"}])[0] == ["peanut"]
+    assert agent.extract_stated_limits([{"role": "user", "content": "peanut nahi chahiye"}])[0] == ["peanut"]
+    assert agent.extract_stated_limits([{"role": "user", "content": "nothing with prawns"}])[0] == ["shellfish"]
+
+    u = user()
+    async def run():
+        evs = [e async for e in agent.stream_chat(u, [{"role": "user", "content": "I am allergic to sesame, order biryani"}], {"api_key": "k"})]
+        return "".join(e.get("text", "") for e in evs if e["type"] == "token")
+    reply = asyncio.run(run())
+    assert "sesame" in reply.lower()
+    assert "verified" in reply.lower() or "verify" in reply.lower()
+    assert core.view(u)["items"] == []
+
 def test_yes_places_order_without_a_model_call(monkeypatch):
     import asyncio, agent
     monkeypatch.setattr(agent, "AsyncOpenAI", lambda **k: pytest.fail("model was called"))

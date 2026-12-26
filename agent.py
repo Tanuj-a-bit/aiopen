@@ -183,12 +183,17 @@ def gate_order(pending: str | None, last_user: str) -> str:
 _ALLERGEN_WORDS = "|".join(sorted(list(core.ALLERGENS) + list(core.ALIASES.keys()), key=len, reverse=True))
 _ALLERGEN_LIST = rf"(?:{_ALLERGEN_WORDS})(?:\s*(?:,|and|or|ya|aur)\s*(?:{_ALLERGEN_WORDS}))*"
 _NEG_ALLERGEN_RE = re.compile(
-    rf"(?:no|without|avoid|allergic to|allergy to|free of|bina)\s+({_ALLERGEN_LIST})\b"
-    rf"|\b({_ALLERGEN_LIST})(?:[-\s]+free|\s+ke\s+bina|\s+intolerant|\s+(?:se\s+)?allergy)\b",
+    rf"(?:no|without|avoid|allergic to|allergy to|free of|bina|(?:can'?t|cannot)\s+(?:have|eat|take)|nothing\s+with)\s+({_ALLERGEN_LIST})\b"
+    rf"|\b({_ALLERGEN_LIST})(?:[-\s]+free|\s+ke\s+bina|\s+intolerant|\s+(?:se\s+)?allergy|\s+nahi\s+chahiye)\b",
+    re.I,
+)
+_UNVERIFIED_ALLERGEN_RE = re.compile(
+    r"(?:allergic to|allergy to|intolerant to|(?:can'?t|cannot)\s+(?:have|eat|take))\s+([a-z][a-z_\s]{1,20}?)(?=[,.;!?]|\s+(?:and|or|order|please|for|under|within|in)\b|$)"
+    r"|\b([a-z][a-z_]{2,20})\s+(?:allergy|intolerant|intolerance)\b",
     re.I,
 )
 _MAX_TOTAL_RE = re.compile(
-    r"(?:under|below|within|less than|not more than|no more than|up\s*to|max(?:imum)?(?:\s+of)?|budget(?:\s+(?:is|of))?)\s*(?:rs\.?|inr|₹)?\s*(\d{1,3}(?:,\d{3})+|\d{2,5})\b(?!\s*(?:min(?:ute)?s?|hrs?|hours?|km)\b)"
+    r"(?:under|below|within|less than|not more than|no more than|up\s*to|max(?:imum)?(?:\s+of)?|budget(?:\s+(?:is|of))?)\s*(?:rs\.?|inr|₹)?\s*(\d{1,3}(?:,\d{3})+|\d{2,5})\b(?!\s*(?:min(?:ute)?s?|hrs?|hours?|km|people|persons|guests|pax|members|folks|plates|servings)\b)"
     r"|(?:rs\.?|inr|₹)?\s*(\d{1,3}(?:,\d{3})+|\d{2,5})\s*(?:ke andar|tak|max)\b",
     re.I,
 )
@@ -282,9 +287,27 @@ def extract_stated_limits(messages: list[dict[str, Any]]) -> tuple[list[str], in
         if msg.get("role") != "user" or _ADD_DISH.search(text):  # "one more dish under 300" prices that dish
             continue
         for m in _MAX_TOTAL_RE.finditer(text):
-            val = int((m.group(1) or m.group(2)).replace(",", ""))
+            raw_num = m.group(1) or m.group(2)
+            has_currency = bool(re.search(r"(?:rs\.?|inr|₹)", m.group(0), re.I))
+            if not has_currency and re.search(r"\b(?:deliver(?:y|ed)?|arrive[sd]?|ready|eta)\s*$", text[:m.start()], re.I):
+                continue
+            val = int(raw_num.replace(",", ""))
             max_total = val
     return sorted(found_allergens), max_total
+
+def extract_unverified_allergens(messages: list[dict[str, Any]]) -> list[str]:
+    """Return allergen names requested by the user that are NOT tracked in our dataset."""
+    known = set(core.ALLERGENS) | set(core.ALIASES.keys())
+    user_text = "\n".join(str(m.get("content", "")) for m in messages if m.get("role") == "user")
+    unknown: list[str] = []
+    for m in _UNVERIFIED_ALLERGEN_RE.finditer(user_text):
+        raw = (m.group(1) or m.group(2) or "").strip().lower()
+        for part in re.split(r"\s*(?:,|\band\b|\bor\b)\s*", raw):
+            part = part.strip()
+            if part and part not in known and part not in ("a", "an", "the", "food", "anything", "something"):
+                if part not in unknown:
+                    unknown.append(part)
+    return unknown
 
 def dish_price_limit(last_user: str) -> int | None:
     m = _ADD_DISH.search(last_user) and _MAX_TOTAL_RE.search(last_user)
@@ -705,6 +728,20 @@ async def stream_chat(
     if pending:
         core.clear_confirmations(uid)
         pending = None
+
+    if unverified := extract_unverified_allergens(messages):
+        t0 = time.time()
+        names = ", ".join(unverified)
+        yield {
+            "type": "token",
+            "text": (
+                f"I don't have allergen data for **{names}** in our menu dataset, so I can't verify "
+                "whether any dish is safe and won't risk adding it to your cart. "
+                f"Tracked allergens are: {', '.join(sorted(core.ALLERGENS))}."
+            ),
+        }
+        yield {"type": "done", "tool_calls": 0, "latency_ms": round((time.time() - t0) * 1000), "model": "none"}
+        return
 
     stated_allergens, stated_max = extract_stated_limits(messages)
     if stated_max is None:

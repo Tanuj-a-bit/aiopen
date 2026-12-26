@@ -25,7 +25,7 @@ AVG_PREP = {
 ALLERGENS = {a for d in D.values() for a in d["allergens"]}
 ALIASES = {"peanuts": ["peanut"], "nuts": ["peanut", "tree_nut"], "tree nuts": ["tree_nut"], "tree_nuts": ["tree_nut"],
            "milk": ["dairy"], "lactose": ["dairy"], "eggs": ["egg"], "wheat": ["gluten"], "soya": ["soy"],
-           "prawn": ["shellfish"], "shellfishes": ["shellfish"]}
+           "prawn": ["shellfish"], "prawns": ["shellfish"], "shellfishes": ["shellfish"]}
 DIETS = {"veg": {"veg"}, "jain": {"veg"}, "eggetarian": {"veg", "egg"}, "nonveg": {"veg", "egg", "nonveg"}}
 
 IntegrityError = (sqlite3.IntegrityError,) + ((psycopg2.IntegrityError,) if psycopg2 else ())
