@@ -23,7 +23,7 @@ AVG_PREP = {
     if (preps := [d["prep_minutes"] for d in D.values() if d["restaurant_id"] == rid])
 }
 ALLERGENS = {a for d in D.values() for a in d["allergens"]}
-ALIASES = {"peanuts": ["peanut"], "nuts": ["peanut", "tree_nut"], "tree nuts": ["tree_nut"], "tree_nuts": ["tree_nut"],
+ALIASES = {"peanuts": ["peanut"], "nut": ["peanut", "tree_nut"], "nuts": ["peanut", "tree_nut"], "tree nuts": ["tree_nut"], "tree_nuts": ["tree_nut"],
            "milk": ["dairy"], "lactose": ["dairy"], "doodh": ["dairy"], "eggs": ["egg"], "anda": ["egg"], "ande": ["egg"],
            "wheat": ["gluten"], "soya": ["soy"], "mungfali": ["peanut"], "cashew": ["tree_nut"], "cashews": ["tree_nut"], "kaju": ["tree_nut"],
            "almond": ["tree_nut"], "almonds": ["tree_nut"], "badam": ["tree_nut"], "walnut": ["tree_nut"], "walnuts": ["tree_nut"], "moongfali": ["peanut"],
@@ -383,16 +383,24 @@ def ensure_email_available(email: str):
         raise ValueError("An account with this email already exists. Please sign in.")
     return norm
 
+def _resolve_city_coords(city, lat=None, lng=None):
+    cx, cy = _city_coords(city)
+    if lat is not None and lng is not None:
+        _validate_coords(lat, lng)
+        la, lo = float(lat), float(lng)
+        if _distance_km(la, lo, cx, cy) <= 60.0:
+            return la, lo, "gps"
+    return cx, cy, "city_centre"
+
 def _build_profile(p):
     if p.get("diet") not in DIETS: raise ValueError("diet must be veg, jain, eggetarian or nonveg")
     cities = {r["city"].lower(): r["city"] for r in R.values()}
     city = cities.get(str(p.get("city", "")).lower())
     if not city: raise ValueError(f"city must be one of {sorted(cities.values())}")
-    local = [r for r in R.values() if r["city"] == city]
+    la, lo, src = _resolve_city_coords(city, p.get("lat"), p.get("lng"))
     return {"diet": p["diet"], "allergens": sorted(allergens(p.get("allergens"))), "city": city,
             "budget": int(p.get("budget") or 500), "address": p.get("address"),
-            "lat": p.get("lat") or sum(r["lat"] for r in local) / len(local),
-            "lng": p.get("lng") or sum(r["lng"] for r in local) / len(local)}
+            "lat": la, "lng": lo, "eta_location_source": src}
 
 TOKEN_TTL_SECONDS = int(os.getenv("MCP_TOKEN_TTL_SECONDS", str(30 * 86400)))
 
@@ -1190,11 +1198,14 @@ def update_profile(uid, updates):
         cities = {r["city"].lower(): r["city"] for r in R.values()}
         city = cities.get(str(updates["city"]).lower())
         if not city: raise ValueError(f"city must be one of {sorted(cities.values())}")
-        if city != p["city"]:
-            local = [r for r in R.values() if r["city"] == city]
-            p["city"] = city
-            p["lat"] = updates.get("lat") or sum(r["lat"] for r in local) / len(local)
-            p["lng"] = updates.get("lng") or sum(r["lng"] for r in local) / len(local)
+        city_changed = city != p["city"]
+        p["city"] = city
+        if "lat" in updates or "lng" in updates or city_changed:
+            la, lo, src = _resolve_city_coords(p["city"], updates.get("lat"), updates.get("lng"))
+            p["lat"], p["lng"], p["eta_location_source"] = la, lo, src
+    elif "lat" in updates or "lng" in updates:
+        la, lo, src = _resolve_city_coords(p["city"], updates.get("lat"), updates.get("lng"))
+        p["lat"], p["lng"], p["eta_location_source"] = la, lo, src
     if "budget" in updates and updates["budget"] is not None:
         b = int(updates["budget"])
         if b <= 0: raise ValueError("budget must be positive")

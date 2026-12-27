@@ -4,6 +4,9 @@ export interface UserProfile {
   allergens: string[];
   budget: number;
   address?: string | null;
+  lat?: number;
+  lng?: number;
+  eta_location_source?: "gps" | "city_centre";
   email?: string | null;
   onboarding_complete?: boolean;
   auth_provider?: "google" | "password";

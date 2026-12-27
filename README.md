@@ -25,7 +25,7 @@ curl -X POST https://aiopen-mu.vercel.app/api/eval/token \
   -d '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}'
 ```
 
-Returns `{"token": "..."}` (valid for 30 days by default via `MCP_TOKEN_TTL_SECONDS`). Also works directly against `https://aiopen-gwnx.onrender.com/api/eval/token`. `/api/eval/token` is intentionally public (no extra header or secret) for automated testing: it creates only new isolated users, is rate limited (`300/min`), and issues expiring tokens. `/api/auth/demo` is also rate limited (`30/min`). Orders above ₹2,000 require approval from a signed-in web session (with CSRF) via `/cart` or `POST /api/orders/approve-high-value` before `place_order` succeeds.
+Returns `{"token": "..."}` (valid for 30 days by default via `MCP_TOKEN_TTL_SECONDS`). Also works directly against `https://aiopen-gwnx.onrender.com/api/eval/token`. `/api/eval/token` is intentionally public (no extra header or secret) for automated testing: it creates only new isolated users, is rate limited (`300/min`), and issues expiring tokens. `/api/auth/demo` is also rate limited (`30/min`). Orders above ₹2,000 require approval from a signed-in web session (with CSRF) via `/cart` or `POST /api/orders/approve-high-value` before `place_order` succeeds. Note: an external MCP client without elicitation support cannot be forced by the server to obtain a user `"yes"` for orders of ₹2,000 or less.
 
 ## Local Quickstart (SQLite Mode)
 
@@ -73,7 +73,7 @@ All 8 tools expose typed Pydantic input and output schemas:
 
 ## Tests & Evals
 
-Run the automated test suite (`111 passed` locally with `DB_PATH=:memory:`):
+Run the automated test suite (`119 passed` locally with `DB_PATH=:memory:`):
 
 ```bash
 pytest -v

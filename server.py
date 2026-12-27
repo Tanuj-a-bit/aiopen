@@ -36,7 +36,7 @@ class Preview(Cart):
     delivery_address: str | None = None; expires_at: str | None = None
     expires_in_seconds: int = 300; budget_warning: str | None = None
 class Placed(BaseModel):
-    status: str; total: int; message: str; order_id: str | None = None; confirmation_id: str | None = None
+    status: str; total: int; message: str; order_id: str | None = None; confirmation_id: str | None = None; approval_url: str | None = None
 class Order(BaseModel):
     order_id: str; status: str; total: int
 

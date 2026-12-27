@@ -7,7 +7,7 @@ import { apiFetch } from "@/lib/api";
 import { useApp } from "@/components/AppProvider";
 
 export default function LoginPage() {
-  const { refreshUser } = useApp();
+  const { refreshUser, coords } = useApp();
   const router = useRouter();
   const [mode, setMode] = useState<"login" | "signup" | "forgot">("login");
   const [email, setEmail] = useState("");
@@ -65,6 +65,7 @@ export default function LoginPage() {
             allergens: allergens.split(",").map((s) => s.trim()).filter(Boolean),
             budget: Number(budget) || 500,
             address: address.trim() || null,
+            ...(coords ? { lat: coords.lat, lng: coords.lng } : {}),
           },
         }),
       });

@@ -8,7 +8,7 @@ import { apiFetch } from "@/lib/api";
 import { useApp } from "@/components/AppProvider";
 
 export default function ProfilePage() {
-  const { user, refreshUser, logout } = useApp();
+  const { user, refreshUser, logout, coords, requestLocation } = useApp();
   const router = useRouter();
   const [form, setForm] = useState({
     city: "Bengaluru",
@@ -47,6 +47,7 @@ export default function ProfilePage() {
         allergens,
         budget: Number(form.budget) || 500,
         address: form.address,
+        ...(coords ? { lat: coords.lat, lng: coords.lng } : {}),
       };
       if (form.password.trim()) {
         payload.password = form.password;
@@ -177,6 +178,20 @@ export default function ProfilePage() {
             placeholder="Indiranagar, Bengaluru"
             className="w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2.5 text-sm outline-none focus:border-brand"
           />
+          <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted">
+            <span>
+              {user.eta_location_source === "gps" || coords
+                ? `ETA uses your browser GPS location near ${form.city}.`
+                : `ETA uses ${form.city} city centre (typed addresses are not geocoded).`}
+            </span>
+            <button
+              type="button"
+              onClick={requestLocation}
+              className="font-semibold text-brand hover:underline"
+            >
+              Use browser GPS location
+            </button>
+          </div>
         </div>
         {!user.has_password ? (
           <div>

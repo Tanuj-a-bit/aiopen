@@ -314,18 +314,23 @@ def extract_stated_limits(messages: list[dict[str, Any]]) -> tuple[list[str], in
             max_total = val
     return sorted(found_allergens), max_total
 
+_ALLERGEN_FILLERS = {"a", "an", "the", "food", "anything", "something", "severe", "bad", "mild", "any", "some", "no"}
+
 def extract_unverified_allergens(messages: list[dict[str, Any]]) -> list[str]:
     """Return allergen names requested by the user that are NOT tracked in our dataset."""
     known = set(core.ALLERGENS) | set(core.ALIASES.keys())
-    user_text = "\n".join(str(m.get("content", "")) for m in messages if m.get("role") == "user")
     unknown: list[str] = []
-    for m in _UNVERIFIED_ALLERGEN_RE.finditer(user_text):
-        raw = (m.group(1) or m.group(2) or "").strip().lower()
-        for part in re.split(r"\s*(?:,|\band\b|\bor\b)\s*", raw):
-            part = part.strip()
-            if part and part not in known and part not in ("a", "an", "the", "food", "anything", "something"):
-                if part not in unknown:
-                    unknown.append(part)
+    for msg in messages:
+        if msg.get("role") != "user":
+            continue
+        text = str(msg.get("content", ""))
+        for m in _UNVERIFIED_ALLERGEN_RE.finditer(text):
+            raw = (m.group(1) or m.group(2) or "").strip().lower()
+            for part in re.split(r"\s*(?:,|\band\b|\bor\b)\s*", raw):
+                part = part.strip()
+                if part and part not in known and part not in _ALLERGEN_FILLERS:
+                    if part not in unknown:
+                        unknown.append(part)
     return unknown
 
 def dish_price_limit(last_user: str) -> int | None:
@@ -371,7 +376,7 @@ def apply_search_constraints(args: dict[str, Any], messages: list[dict[str, Any]
         cap = min(etas)
         cur = out.get("max_eta")
         out["max_eta"] = cap if cur is None else min(int(cur), cap)
-    if re.search(r"\b(?:spicy|teekha|tikha|chatpata)\b", last_user, re.I) and not re.search(r"\b(?:less|not|mild|non|kam)[-\s]+(?:spicy|teekha|tikha)\b", last_user, re.I):
+    if re.search(r"\b(?:spicy|teekha|tikha|chatpata)\b", user_text, re.I) and not re.search(r"\b(?:less|not|mild|non|kam)[-\s]+(?:spicy|teekha|tikha)\b", last_user, re.I):
         cur_spice = out.get("min_spice")
         out["min_spice"] = 4 if cur_spice is None else max(4, int(cur_spice))
     return out
@@ -383,9 +388,14 @@ _DISH_PHRASE_RE = re.compile(
     re.I,
 )
 
+_RESTAURANT_NAMES = sorted({r["name"].lower() for r in core.R.values()}, key=len, reverse=True)
+
 def extract_named_dish(text: str) -> str | None:
     """Return an explicitly named dish from the catalog or a '<modifier> <dish>' phrase."""
     low = text.lower()
+    for rname in _RESTAURANT_NAMES:
+        if rname in low:
+            low = low.replace(rname, " ")
     for name in _CATALOG_DISHES:
         if re.search(rf"\b{re.escape(name)}\b", low):
             return name
@@ -916,6 +926,7 @@ async def stream_chat(
             yield {"type": "order", "order": res}
             yield {"type": "cart", "cart": core.view(uid)}
         else:
+            core.bind_confirmation_chat(uid, res.get("confirmation_id"), chat_id)
             text = (f"Aapka total ₹{res['total']} hai, ₹2,000 se zyada. Confirm karne ke liye phir se 'haan' ya 'yes' boliye."
                     if hinglish else f"Your total is ₹{res['total']}, above ₹2,000. Reply 'yes' again to place it.")
         yield {"type": "token", "text": text}
