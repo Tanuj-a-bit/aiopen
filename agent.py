@@ -193,7 +193,7 @@ def gate_order(pending: str | None, last_user: str) -> str:
 _ALLERGEN_WORDS = "|".join(sorted(list(core.ALLERGENS) + list(core.ALIASES.keys()), key=len, reverse=True))
 _ALLERGEN_LIST = rf"(?:{_ALLERGEN_WORDS})(?:\s*(?:,|and|or|ya|aur)\s*(?:{_ALLERGEN_WORDS}))*"
 _NEG_ALLERGEN_RE = re.compile(
-    rf"(?:no|without|avoid|allergic to|allergy to|free of|bina|(?:can'?t|cannot)\s+(?:have|eat|take)|nothing\s+with)\s+({_ALLERGEN_LIST})\b"
+    rf"(?:no|without|avoid|skip|exclude|(?:don'?t|do\s+not)\s+(?:want|add|include|put|use)(?:\s+any)?|allergic to|allergy to|free of|bina|(?:can'?t|cannot)\s+(?:have|eat|take)|nothing\s+with)\s+({_ALLERGEN_LIST})\b"
     rf"|\b({_ALLERGEN_LIST})(?:[-\s]+free|\s+ke\s+bina|\s+intolerant|\s+(?:se\s+)?allergy|\s+nahi(?:\s+chahiye)?|\s+mat\s+(?:dalna|daalna|dalo|daalo|add\s+karna|rakhna|use\s+karna)|\s+na\s+(?:ho|dalein|dalna|daalna|rakho|rakhe))\b",
     re.I,
 )
@@ -436,6 +436,19 @@ def apply_stated_limits(name: str, args: dict[str, Any], stated_allergens: list[
             cur = out.get("max_price")
             out["max_price"] = stated_max if cur is None else min(int(cur), stated_max)
     return out
+
+_STATED_VEG = re.compile(r"\b(?:i\s*am|i'?m|we\s*are|we'?re|main|hum)\s+(?:a\s+)?(?:pure\s+)?(vegetarian|veg|jain)\b", re.I)
+
+def stated_diet(messages: list[dict[str, Any]]) -> str | None:
+    """A stricter diet the user states in chat. It can only tighten the profile diet."""
+    found = [m.group(1).lower() for msg in messages if msg.get("role") == "user"
+             for m in _STATED_VEG.finditer(str(msg.get("content", "")))]
+    return "jain" if "jain" in found else "veg" if found else None
+
+def check_stated_diet(diet: str | None, dish_id: str) -> None:
+    d = core.D.get(dish_id)
+    if diet and d and (d["veg_type"] != "veg" or (diet == "jain" and not d["jain_friendly"])):
+        raise ValueError(f"{d['name']} breaks the {diet} diet the user stated. Search for another dish")
 
 def time_context() -> str:
     now = datetime.now(timezone(timedelta(hours=5, minutes=30)))
@@ -750,6 +763,8 @@ def build_agent_graph(client: AsyncOpenAI, model: str, exe: Any, uid: int, max_s
                 plan = state["plan"]
                 if name == "search_restaurants":
                     args = apply_search_constraints(args, state["convo"])
+                    if stated_diet(state["convo"]):
+                        args["veg_only"] = True
                 if name == "search_restaurants" and core.SWEET_WORDS & set(re.findall(r"[a-z]+", state["last_user"].lower())):
                     args["query"] = "sweet"
                     args.pop("cuisine", None)
@@ -759,6 +774,7 @@ def build_agent_graph(client: AsyncOpenAI, model: str, exe: Any, uid: int, max_s
                     args["max_price"] = min(cap, args.get("max_price") or cap)
                 if name == "add_to_cart":
                     if args.get("quantity", 1) != 0:
+                        check_stated_diet(stated_diet(state["convo"]), args.get("dish_id", ""))
                         verify_named_dish_match(state["convo"], args.get("dish_id", ""))
                     res = await edit_cart(exe, uid, args, plan)
                     cart_updated = True

@@ -25,7 +25,8 @@ AVG_PREP = {
 ALLERGENS = {a for d in D.values() for a in d["allergens"]}
 ALIASES = {"peanuts": ["peanut"], "nuts": ["peanut", "tree_nut"], "tree nuts": ["tree_nut"], "tree_nuts": ["tree_nut"],
            "milk": ["dairy"], "lactose": ["dairy"], "doodh": ["dairy"], "eggs": ["egg"], "anda": ["egg"], "ande": ["egg"],
-           "wheat": ["gluten"], "soya": ["soy"], "mungfali": ["peanut"], "moongfali": ["peanut"],
+           "wheat": ["gluten"], "soya": ["soy"], "mungfali": ["peanut"], "cashew": ["tree_nut"], "cashews": ["tree_nut"], "kaju": ["tree_nut"],
+           "almond": ["tree_nut"], "almonds": ["tree_nut"], "badam": ["tree_nut"], "walnut": ["tree_nut"], "walnuts": ["tree_nut"], "moongfali": ["peanut"],
            "prawn": ["shellfish"], "prawns": ["shellfish"], "shellfishes": ["shellfish"]}
 DIETS = {"veg": {"veg"}, "jain": {"veg"}, "eggetarian": {"veg", "egg"}, "nonveg": {"veg", "egg", "nonveg"}}
 
