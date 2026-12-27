@@ -80,6 +80,11 @@ export function GenieWidget() {
   } = useApp();
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
+  const [chatId, setChatId] = useState(() =>
+    typeof crypto !== "undefined" && "randomUUID" in crypto
+      ? crypto.randomUUID()
+      : Math.random().toString(36).slice(2)
+  );
   const [listening, setListening] = useState(false);
   const [voiceOut, setVoiceOut] = useState(true);
   const [rejecting, setRejecting] = useState(false);
@@ -151,7 +156,7 @@ export function GenieWidget() {
         method: "POST",
         headers,
         credentials: "include",
-        body: JSON.stringify({ messages: history }),
+        body: JSON.stringify({ messages: history, chat_id: chatId }),
       });
       if (!res.ok || !res.body) {
         const errData = await res.json().catch(() => ({}));
@@ -174,6 +179,14 @@ export function GenieWidget() {
           const ev = JSON.parse(chunk.slice(6));
           if (ev.type === "mcp_status") {
             setMcpConnected(Boolean(ev.connected));
+          } else if (ev.type === "error") {
+            setMcpConnected(false);
+            fullText = ev.error || "Could not connect to MCP server. Please try again.";
+            setMessages((prev) => {
+              const copy = [...prev];
+              copy[copy.length - 1] = { ...copy[copy.length - 1], text: fullText };
+              return copy;
+            });
           } else if (ev.type === "token") {
             fullText += ev.text;
             setMessages((prev) => {
@@ -278,6 +291,11 @@ export function GenieWidget() {
   const handleResetChat = () => {
     if (sending) return;
     setExpandedTool(null);
+    setChatId(
+      typeof crypto !== "undefined" && "randomUUID" in crypto
+        ? crypto.randomUUID()
+        : Math.random().toString(36).slice(2)
+    );
     setMessages([
       {
         role: "assistant",

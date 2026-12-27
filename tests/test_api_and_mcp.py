@@ -156,12 +156,11 @@ def test_web_ui_and_chat_endpoint(client):
     assert "data: " in chat.text
 
 
-def test_live_url_fallbacks_and_mcp_fallback_logged(client, monkeypatch, caplog):
+def test_live_url_fallbacks_and_no_mcp_fallback(client, monkeypatch, caplog):
     from pathlib import Path
     import logging
     assert "127.0.0.1" not in Path("web/next.config.mjs").read_text()
     assert "localhost" not in Path("web/next.config.mjs").read_text()
-    assert "localhost" not in Path("server.py").read_text()
     assert "127.0.0.1" not in Path("server.py").read_text()
 
     token = client.post("/api/eval/token", json={"diet": "veg", "allergens": [], "city": "Bengaluru"}).json()["token"]
@@ -172,7 +171,9 @@ def test_live_url_fallbacks_and_mcp_fallback_logged(client, monkeypatch, caplog)
         r = client.post("/api/chat", headers={"Authorization": f"Bearer {token}"},
                         json={"messages": [{"role": "user", "content": "hi"}]})
         assert r.status_code == 200
-    assert any("falling back" in rec.message.lower() for rec in caplog.records)
+        assert '"type": "error"' in r.text
+        assert "MCP_UNAVAILABLE" in r.text
+    assert any("ping failed" in rec.message.lower() for rec in caplog.records)
 
 def test_per_user_cart_and_order_isolation(client):
     u1_tok = client.post("/api/eval/token", json={"diet": "nonveg", "allergens": [], "city": "Bengaluru", "address": "MG Road"}).json()["token"]

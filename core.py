@@ -77,9 +77,14 @@ class _DB:
         elif db_path == ":memory:":
             self.conn = sqlite3.connect(":memory:", check_same_thread=False)
             self._init_sqlite()
+        elif os.getenv("LOCAL_SQLITE") == "1":
+            sqlite_path = db_path or str(Path(__file__).parent / "twiggy.db")
+            self.conn = sqlite3.connect(sqlite_path, check_same_thread=False)
+            self._init_sqlite()
         else:
             raise RuntimeError(
-                "No remote database configured. Set SUPABASE_URL + SUPABASE_SECRET_KEY (or DATABASE_URL) in .env / Render Environment."
+                "No remote database configured. Set SUPABASE_URL + SUPABASE_SECRET_KEY (or DATABASE_URL), "
+                "or set LOCAL_SQLITE=1 for local SQLite development."
             )
 
     def _init_sqlite(self):
@@ -89,7 +94,7 @@ class _DB:
         CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, user_id INTEGER, csrf_token TEXT, expires REAL);
         CREATE TABLE IF NOT EXISTS oauth_states(state TEXT PRIMARY KEY, nonce TEXT, code_verifier TEXT, expires REAL);
         CREATE TABLE IF NOT EXISTS email_otps(email TEXT PRIMARY KEY, otp_hash TEXT, payload TEXT, attempts INTEGER DEFAULT 0, expires REAL);
-        CREATE TABLE IF NOT EXISTS confirmations(id TEXT PRIMARY KEY, user_id INTEGER, snapshot TEXT, expires REAL);
+        CREATE TABLE IF NOT EXISTS confirmations(id TEXT PRIMARY KEY, user_id INTEGER, snapshot TEXT, chat_id TEXT, expires REAL);
         CREATE TABLE IF NOT EXISTS orders(id TEXT PRIMARY KEY, user_id INTEGER, body TEXT, placed REAL, cancelled INTEGER DEFAULT 0);
         CREATE TABLE IF NOT EXISTS mcp_tokens(token_hash TEXT PRIMARY KEY, user_id INTEGER, kind TEXT DEFAULT 'session', expires REAL);
         CREATE TABLE IF NOT EXISTS group_orders(id TEXT PRIMARY KEY, host_user_id INTEGER, restaurant_id TEXT, items TEXT, expires REAL, closed INTEGER DEFAULT 0);
@@ -104,7 +109,7 @@ class _DB:
                 CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, user_id INTEGER, csrf_token TEXT, expires DOUBLE PRECISION);
                 CREATE TABLE IF NOT EXISTS oauth_states(state TEXT PRIMARY KEY, nonce TEXT, code_verifier TEXT, expires DOUBLE PRECISION);
                 CREATE TABLE IF NOT EXISTS email_otps(email TEXT PRIMARY KEY, otp_hash TEXT, payload TEXT, attempts INTEGER DEFAULT 0, expires DOUBLE PRECISION);
-                CREATE TABLE IF NOT EXISTS confirmations(id TEXT PRIMARY KEY, user_id INTEGER, snapshot TEXT, expires DOUBLE PRECISION);
+                CREATE TABLE IF NOT EXISTS confirmations(id TEXT PRIMARY KEY, user_id INTEGER, snapshot TEXT, chat_id TEXT, expires DOUBLE PRECISION);
                 CREATE TABLE IF NOT EXISTS orders(id TEXT PRIMARY KEY, user_id INTEGER, body TEXT, placed DOUBLE PRECISION, cancelled INTEGER DEFAULT 0);
                 CREATE TABLE IF NOT EXISTS mcp_tokens(token_hash TEXT PRIMARY KEY, user_id INTEGER, kind TEXT DEFAULT 'session', expires DOUBLE PRECISION);
                 CREATE TABLE IF NOT EXISTS group_orders(id TEXT PRIMARY KEY, host_user_id INTEGER, restaurant_id TEXT, items TEXT, expires DOUBLE PRECISION, closed INTEGER DEFAULT 0);
@@ -157,10 +162,24 @@ class _DB:
         if s == "DELETE FROM confirmations WHERE user_id=?":
             self.http.delete("/confirmations", params={"user_id": f"eq.{params[0]}"}).raise_for_status()
             return _Rows([])
-        if s == "INSERT INTO confirmations(id,user_id,snapshot,expires) VALUES(?,?,?,?)":
-            cid, uid, snapshot, expires = params
-            self.http.post("/confirmations", json={"id": cid, "user_id": uid, "snapshot": snapshot, "expires": expires}).raise_for_status()
+        if s == "INSERT INTO confirmations(id,user_id,snapshot,chat_id,expires) VALUES(?,?,?,?,?)":
+            cid, uid, snapshot, chat_id, expires = params
+            self.http.post("/confirmations", json={"id": cid, "user_id": uid, "snapshot": snapshot, "chat_id": chat_id, "expires": expires}).raise_for_status()
             return _Rows([])
+        if s == "UPDATE confirmations SET chat_id=? WHERE id=? AND user_id=?":
+            self.http.patch("/confirmations", params={"id": f"eq.{params[1]}", "user_id": f"eq.{params[2]}"}, json={"chat_id": params[0]}).raise_for_status()
+            return _Rows([])
+        if s == "UPDATE confirmations SET snapshot=? WHERE id=? AND user_id=?":
+            self.http.patch("/confirmations", params={"id": f"eq.{params[1]}", "user_id": f"eq.{params[2]}"}, json={"snapshot": params[0]}).raise_for_status()
+            return _Rows([])
+        if s == "SELECT id FROM confirmations WHERE user_id=? AND chat_id=? AND expires>?":
+            r = self.http.get("/confirmations", params={"select": "id", "user_id": f"eq.{params[0]}", "chat_id": f"eq.{params[1]}", "expires": f"gt.{params[2]}", "limit": 1})
+            r.raise_for_status()
+            return _Rows([(x["id"],) for x in r.json()])
+        if s == "SELECT id FROM confirmations WHERE user_id=? AND chat_id IS NULL AND expires>?":
+            r = self.http.get("/confirmations", params={"select": "id", "user_id": f"eq.{params[0]}", "chat_id": "is.null", "expires": f"gt.{params[1]}", "limit": 1})
+            r.raise_for_status()
+            return _Rows([(x["id"],) for x in r.json()])
         if s == "SELECT id FROM confirmations WHERE user_id=? AND expires>?":
             r = self.http.get("/confirmations", params={"select": "id", "user_id": f"eq.{params[0]}", "expires": f"gt.{params[1]}", "limit": 1})
             r.raise_for_status()
@@ -183,6 +202,9 @@ class _DB:
         if s == "INSERT INTO orders(id,user_id,body,placed) VALUES(?,?,?,?)":
             oid, uid, body, placed = params
             self.http.post("/orders", json={"id": oid, "user_id": uid, "body": body, "placed": placed, "cancelled": 0}).raise_for_status()
+            return _Rows([])
+        if s == "DELETE FROM orders WHERE id=? AND user_id=?":
+            self.http.delete("/orders", params={"id": f"eq.{params[0]}", "user_id": f"eq.{params[1]}"}).raise_for_status()
             return _Rows([])
         if s == "SELECT placed,cancelled,body FROM orders WHERE id=? AND user_id=?":
             r = self.http.get("/orders", params={"select": "placed,cancelled,body", "id": f"eq.{params[0]}", "user_id": f"eq.{params[1]}", "limit": 1})
@@ -904,19 +926,25 @@ def add(uid, dish_id, quantity=1, replace=False, avoid_allergens=None, max_total
     clear_confirmations(uid)
     return view(uid)
 
-def confirmation(uid, snapshot):
+def confirmation(uid, snapshot, chat_id=None):
     cid = secrets.token_urlsafe(12)
     with db:
         db.execute("DELETE FROM confirmations WHERE user_id=?", (uid,))
-        db.execute("INSERT INTO confirmations(id,user_id,snapshot,expires) VALUES(?,?,?,?)", (cid, uid, json.dumps(snapshot), time.time() + 300))
+        db.execute("INSERT INTO confirmations(id,user_id,snapshot,chat_id,expires) VALUES(?,?,?,?,?)", (cid, uid, json.dumps(snapshot), chat_id, time.time() + 300))
     return cid
 
-def preview(uid):
+def bind_confirmation_chat(uid, cid, chat_id):
+    if not cid or not chat_id:
+        return
+    with db:
+        db.execute("UPDATE confirmations SET chat_id=? WHERE id=? AND user_id=?", (chat_id, cid, uid))
+
+def preview(uid, chat_id=None):
     p, c = load(uid)
     total = check(p, c)
     v = view(uid)
     exp_ts = time.time() + 300
-    cid = confirmation(uid, {"items": c["items"], "total": total, "second": False})
+    cid = confirmation(uid, {"items": c["items"], "total": total, "second": False}, chat_id=chat_id)
     budget_warning = (
         f"Total ₹{total} exceeds your ₹{p['budget']} budget by ₹{total - p['budget']}"
         if v["over_budget"] else None
@@ -934,6 +962,25 @@ def preview(uid):
         "budget_warning": budget_warning,
     }
 
+def approve_high_value(uid: int, confirmation_id: str) -> dict:
+    """Mark a >₹2,000 second confirmation as approved from a signed-in web session."""
+    if not confirmation_id or not str(confirmation_id).strip():
+        raise TwiggyError("CONFIRMATION_REQUIRED", "confirmation_id is required", "Preview the order first")
+    row = db.execute(
+        "SELECT snapshot FROM confirmations WHERE id=? AND user_id=? AND expires>?",
+        (confirmation_id, uid, time.time()),
+    ).fetchone()
+    if not row:
+        raise TwiggyError("INVALID_CONFIRMATION", "Invalid or expired confirmation id", "Preview the order again")
+    snap = json.loads(row[0])
+    if not snap.get("second"):
+        raise TwiggyError("INVALID_CONFIRMATION", "This confirmation does not require high-value approval", "Call place_order directly")
+    snap["second_approved"] = True
+    with db:
+        db.execute("UPDATE confirmations SET snapshot=? WHERE id=? AND user_id=?", (json.dumps(snap), confirmation_id, uid))
+    return {"approved": True, "confirmation_id": confirmation_id, "total": snap.get("total")}
+
+
 def _claim_confirmation(uid, confirmation_id):
     with db:
         row = db.execute(
@@ -950,18 +997,54 @@ def place(uid, confirmation_id):
         if not row:
             raise TwiggyError("INVALID_CONFIRMATION", "Invalid or expired confirmation id", "Call preview_order again")
         snap = json.loads(row[0])
+        if snap.get("kind") == "group":
+            raise TwiggyError("INVALID_CONFIRMATION", "Group confirmation must be placed via group checkout", "Place the group order from the group page")
         p, c = load(uid)
         total = check(p, c)
         if snap["items"] != c["items"] or snap["total"] != total:
             raise TwiggyError("CART_CHANGED", "Cart changed after preview", "Call preview_order again")
         if total > 2000 and not snap["second"]:
-            new = confirmation(uid, {**snap, "second": True})
+            new = confirmation(uid, {**snap, "second": True, "second_approved": False}, chat_id=snap.get("chat_id"))
             return {"status": "SECOND_CONFIRMATION_REQUIRED", "total": total, "confirmation_id": new,
-                    "message": f"Order is ₹{total}, above ₹2,000. Ask the user again; only after a new yes, call place_order with this id."}
+                    "approval_url": f"/cart?approve={new}",
+                    "message": f"Order is ₹{total}, above ₹2,000. Approve it in your Twiggy web cart (or click Approve), then retry place_order."}
+        if total > 2000 and snap["second"] and not snap.get("second_approved"):
+            # Put the confirmation back so the user can approve it in the web UI without losing the id
+            with db:
+                db.execute(
+                    "INSERT INTO confirmations(id,user_id,snapshot,chat_id,expires) VALUES(?,?,?,?,?)",
+                    (confirmation_id, uid, json.dumps(snap), snap.get("chat_id"), time.time() + 300),
+                )
+            raise TwiggyError(
+                "SECOND_APPROVAL_REQUIRED",
+                f"Order is ₹{total} (above ₹2,000) and requires web-session approval first.",
+                f"Open /cart?approve={confirmation_id} in Twiggy while signed in and click Approve, then retry place_order.",
+            )
         oid = "O" + secrets.token_hex(6)
-        with db:
-            db.execute("INSERT INTO orders(id,user_id,body,placed) VALUES(?,?,?,?)", (oid, uid, json.dumps(view(uid)), time.time()))
-        save(uid, empty())
+        body_json = json.dumps(view(uid))
+        empty_cart_json = json.dumps(empty())
+        if db.is_supabase:
+            db.execute("INSERT INTO orders(id,user_id,body,placed) VALUES(?,?,?,?)", (oid, uid, body_json, time.time()))
+            try:
+                save(uid, empty())
+            except Exception:
+                try:
+                    db.execute("DELETE FROM orders WHERE id=? AND user_id=?", (oid, uid))
+                except Exception:
+                    pass
+                raise
+        else:
+            try:
+                with db:
+                    db.execute("INSERT INTO orders(id,user_id,body,placed) VALUES(?,?,?,?)", (oid, uid, body_json, time.time()))
+                    save(uid, empty())
+            except Exception:
+                try:
+                    with db:
+                        db.execute("DELETE FROM orders WHERE id=? AND user_id=?", (oid, uid))
+                except Exception:
+                    pass
+                raise
         return {"status": "PLACED", "order_id": oid, "total": total, "message": "Order placed"}
 
 def track(uid, order_id):
@@ -1401,6 +1484,33 @@ def suggest_now(uid: int | None, city: str | None = None, timeout: float = 2.0) 
 
 
 # ---- Group orders (expiring share link, per-person diet/allergen checks, host-only checkout) ----
+_GROUP_LOCKS: dict[str, threading.Lock] = {}
+
+
+def _group_lock(gid: str) -> threading.Lock:
+    with _LOCKS_GUARD:
+        return _GROUP_LOCKS.setdefault(gid, threading.Lock())
+
+
+def _validate_group_items(rid: str, items: list[dict]) -> int:
+    if not is_open(R[rid]):
+        raise TwiggyError("RESTAURANT_CLOSED", f"{R[rid]['name']} is closed right now.", "Pick an open restaurant.")
+    total = 0
+    for it in items:
+        did = it["dish_id"]
+        if did not in D or D[did]["restaurant_id"] != rid:
+            raise TwiggyError("WRONG_RESTAURANT", "Dish does not belong to the group's restaurant.", "Start a new group order.")
+        d = D[did]
+        norm_al = sorted(allergens(it.get("allergens") or []))
+        if norm_al and not d.get("allergens_known", True):
+            raise TwiggyError("ALLERGEN_UNKNOWN", f"{d['name']} has incomplete allergen data.", "Remove that dish and pick a verified one.")
+        person_profile = {"diet": it.get("diet", "nonveg"), "allergens": norm_al, "city": R[rid]["city"]}
+        if err := problem(person_profile, d, ()):
+            raise TwiggyError("RULE_BLOCKED", f"{d['name']} is blocked for {it.get('member_name', 'guest')}: {err}.", "Remove the unsafe dish.")
+        total += int(d["price"]) * int(it["quantity"])
+    return total
+
+
 def _load_group(gid: str) -> tuple[int, str, list[dict], float, int]:
     row = db.execute("SELECT host_user_id,restaurant_id,items,expires,closed FROM group_orders WHERE id=?", (gid,)).fetchone()
     if not row:
@@ -1473,68 +1583,108 @@ def add_group_item(gid: str, member_name: str, diet: str, member_allergens: list
     if isinstance(quantity, bool) or not isinstance(quantity, int) or quantity < 1 or quantity > 50:
         raise TwiggyError("INVALID_QUANTITY", "Quantity must be an integer between 1 and 50.", "Choose a valid quantity.")
     norm_al = sorted(allergens(member_allergens or []))
-    host_uid, rid, items, exp, closed = _load_group(gid)
-    if closed:
-        raise TwiggyError("GROUP_CLOSED", "This group order has already been placed.", "Start a new group order.")
-    if not is_open(R[rid]):
-        raise TwiggyError("RESTAURANT_CLOSED", f"{R[rid]['name']} is closed right now.", "Wait until it opens.")
-    if dish_id not in D or D[dish_id]["restaurant_id"] != rid:
-        raise TwiggyError("WRONG_RESTAURANT", "This dish does not belong to the group's restaurant.", "Pick a dish from this restaurant's menu.")
-    d = D[dish_id]
-    # Enforce THIS person's diet & allergen rules in code (missing allergen data fails closed for allergic guests)
-    if norm_al and not d.get("allergens_known", True):
-        raise TwiggyError("ALLERGEN_UNKNOWN", f"{d['name']} has incomplete allergen data.", "Choose a dish with verified allergens.")
-    person_profile = {"diet": diet, "allergens": norm_al, "city": R[rid]["city"]}
-    if err := problem(person_profile, d, ()):
-        raise TwiggyError("RULE_BLOCKED", f"{d['name']} is blocked for {name_clean}: {err}.", "Pick a safe dish for your diet and allergies.")
-    updated = False
-    for it in items:
-        if it["member_name"].lower() == name_clean.lower() and it["dish_id"] == dish_id:
-            it["quantity"] = int(it["quantity"]) + quantity
-            updated = True
-            break
-    if not updated:
-        items.append({
-            "member_name": name_clean,
-            "diet": diet,
-            "allergens": norm_al,
-            "dish_id": dish_id,
-            "name": d["name"],
-            "price": d["price"],
-            "quantity": quantity,
-        })
-    with db:
-        db.execute("UPDATE group_orders SET items=? WHERE id=?", (json.dumps(items), gid))
+    with _group_lock(gid):
+        host_uid, rid, items, exp, closed = _load_group(gid)
+        if closed:
+            raise TwiggyError("GROUP_CLOSED", "This group order has already been placed.", "Start a new group order.")
+        if not is_open(R[rid]):
+            raise TwiggyError("RESTAURANT_CLOSED", f"{R[rid]['name']} is closed right now.", "Wait until it opens.")
+        if dish_id not in D or D[dish_id]["restaurant_id"] != rid:
+            raise TwiggyError("WRONG_RESTAURANT", "This dish does not belong to the group's restaurant.", "Pick a dish from this restaurant's menu.")
+        d = D[dish_id]
+        # Enforce THIS person's diet & allergen rules in code (missing allergen data fails closed for allergic guests)
+        if norm_al and not d.get("allergens_known", True):
+            raise TwiggyError("ALLERGEN_UNKNOWN", f"{d['name']} has incomplete allergen data.", "Choose a dish with verified allergens.")
+        person_profile = {"diet": diet, "allergens": norm_al, "city": R[rid]["city"]}
+        if err := problem(person_profile, d, ()):
+            raise TwiggyError("RULE_BLOCKED", f"{d['name']} is blocked for {name_clean}: {err}.", "Pick a safe dish for your diet and allergies.")
+        updated = False
+        for it in items:
+            if it["member_name"].lower() == name_clean.lower() and it["dish_id"] == dish_id:
+                it["quantity"] = int(it["quantity"]) + quantity
+                updated = True
+                break
+        if not updated:
+            items.append({
+                "member_name": name_clean,
+                "diet": diet,
+                "allergens": norm_al,
+                "dish_id": dish_id,
+                "name": d["name"],
+                "price": d["price"],
+                "quantity": quantity,
+            })
+        with db:
+            db.execute("UPDATE group_orders SET items=? WHERE id=?", (json.dumps(items), gid))
     return get_group_order(gid)
 
 
 def preview_group_order(uid: int, gid: str) -> dict:
-    host_uid, rid, items, exp, closed = _load_group(gid)
-    if host_uid != uid:
-        raise PermissionError("Only the host can preview or place this group order.")
-    if closed:
-        raise TwiggyError("GROUP_CLOSED", "This group order has already been placed.", "Start a new group order.")
-    if not items:
-        raise TwiggyError("EMPTY_CART", "No items have been added to the group order yet.", "Add at least one dish first.")
-    if not is_open(R[rid]):
-        raise TwiggyError("RESTAURANT_CLOSED", f"{R[rid]['name']} is closed right now.", "Pick an open restaurant.")
-    agg: dict[str, int] = {}
-    for it in items:
-        did = it["dish_id"]
-        agg[did] = agg.get(did, 0) + int(it["quantity"])
-    p, _ = load(uid)
-    save(uid, {"items": agg, "avoid": [], "max_total": None})
-    return preview(uid)
+    with _group_lock(gid):
+        host_uid, rid, items, exp, closed = _load_group(gid)
+        if host_uid != uid:
+            raise PermissionError("Only the host can preview or place this group order.")
+        if closed:
+            raise TwiggyError("GROUP_CLOSED", "This group order has already been placed.", "Start a new group order.")
+        if not items:
+            raise TwiggyError("EMPTY_CART", "No items have been added to the group order yet.", "Add at least one dish first.")
+        total = _validate_group_items(rid, items)
+        p, _ = load(uid)
+        exp_ts = time.time() + 300
+        cid = confirmation(uid, {"kind": "group", "group_id": gid, "items": items, "total": total, "second": False})
+        preview_items = [
+            {**dish(p, D[it["dish_id"]]), "quantity": int(it["quantity"]), "member_name": it["member_name"]}
+            for it in items
+        ]
+        return {
+            "group_id": gid,
+            "items": preview_items,
+            "total": total,
+            "confirmation_id": cid,
+            "needs_second_confirmation": total > 2000,
+            "delivery_address": p.get("address") or f"{p['city']} centre",
+            "expires_at": datetime.fromtimestamp(exp_ts, timezone(timedelta(hours=5, minutes=30))).isoformat(),
+            "expires_in_seconds": 300,
+            "eta_minutes": max((x["eta_minutes"] for x in preview_items), default=0),
+        }
 
 
 def place_group_order(uid: int, gid: str, confirmation_id: str) -> dict:
-    host_uid, rid, items, exp, closed = _load_group(gid)
-    if host_uid != uid:
-        raise PermissionError("Only the host can preview or place this group order.")
-    if closed:
-        raise TwiggyError("GROUP_CLOSED", "This group order has already been placed.", "Check your orders page.")
-    res = place(uid, confirmation_id)
-    if res.get("status") == "PLACED":
+    if not confirmation_id or not str(confirmation_id).strip():
+        raise TwiggyError("CONFIRMATION_REQUIRED", "confirmation_id is required", "Preview the group order first")
+    with _group_lock(gid):
+        host_uid, rid, items, exp, closed = _load_group(gid)
+        if host_uid != uid:
+            raise PermissionError("Only the host can preview or place this group order.")
+        if closed:
+            raise TwiggyError("GROUP_CLOSED", "This group order has already been placed.", "Check your orders page.")
+        if not items:
+            raise TwiggyError("EMPTY_CART", "No items in group order.", "Add at least one dish first.")
+        total = _validate_group_items(rid, items)
+        row = _claim_confirmation(uid, confirmation_id)
+        if not row:
+            raise TwiggyError("INVALID_CONFIRMATION", "Invalid or expired confirmation id", "Preview the group order again")
+        snap = json.loads(row[0])
+        if snap.get("kind") != "group" or snap.get("group_id") != gid:
+            raise TwiggyError("INVALID_CONFIRMATION", "Confirmation does not belong to this group order", "Preview the group order again")
+        if snap.get("items") != items or snap.get("total") != total:
+            raise TwiggyError("CART_CHANGED", "Group order changed after preview", "Preview the group order again")
+        if total > 2000 and not snap.get("second"):
+            new_cid = confirmation(uid, {**snap, "second": True})
+            return {
+                "status": "SECOND_CONFIRMATION_REQUIRED",
+                "total": total,
+                "confirmation_id": new_cid,
+                "message": f"Group order is ₹{total}, above ₹2,000. Confirm again to place it.",
+            }
+        p, _ = load(uid)
+        oid = "O" + secrets.token_hex(6)
+        body = {
+            "group_id": gid,
+            "items": [{**dish(p, D[it["dish_id"]]), "quantity": int(it["quantity"]), "member_name": it["member_name"]} for it in items],
+            "total": total,
+        }
         with db:
+            db.execute("INSERT INTO orders(id,user_id,body,placed) VALUES(?,?,?,?)", (oid, uid, json.dumps(body), time.time()))
             db.execute("UPDATE group_orders SET closed=1 WHERE id=?", (gid,))
-    return res
+        return {"status": "PLACED", "order_id": oid, "total": total, "message": "Group order placed"}

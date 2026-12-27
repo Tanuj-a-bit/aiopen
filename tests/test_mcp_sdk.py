@@ -282,7 +282,21 @@ def test_mcp_order_above_2000_requires_second_confirmation(client, live_server):
         assert first["confirmation_id"] and first["confirmation_id"] != prev["confirmation_id"]
         # Old confirmation id cannot be reused
         assert (await session.call_tool("place_order", {"confirmation_id": prev["confirmation_id"]})).isError
-        # Second confirmation places order
+        # External MCP client alone cannot self-approve >₹2,000 without web-session CSRF approval
+        assert (await session.call_tool("place_order", {"confirmation_id": first["confirmation_id"]})).isError
+        # Signed-in web session with CSRF approves it, then place_order succeeds
+        from fastapi.testclient import TestClient
+        u = core.auth(tok)
+        sid, csrf, _ = core.create_session(u)
+        web_c = TestClient(server.app)
+        web_c.cookies.set("twiggy_session", sid)
+        web_c.cookies.set("twiggy_csrf", csrf)
+        app_res = web_c.post(
+            "/api/orders/approve-high-value",
+            headers={"X-CSRF-Token": csrf},
+            json={"confirmation_id": first["confirmation_id"]},
+        )
+        assert app_res.status_code == 200
         second = _parse_tool_result(await session.call_tool("place_order", {"confirmation_id": first["confirmation_id"]}))
         assert second["status"] == "PLACED"
 

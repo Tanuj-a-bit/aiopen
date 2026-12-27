@@ -6,7 +6,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 from mcp.server.fastmcp import Context, FastMCP
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 import agent, auth_oidc, core
 
 STATIC = Path(__file__).parent / "static"
@@ -142,9 +142,24 @@ def preview_order(ctx: Context) -> Preview:
     return Preview(**core.preview(uid(ctx)))
 
 @mcp.tool()
-def place_order(ctx: Context, confirmation_id: str) -> Placed:
+async def place_order(ctx: Context, confirmation_id: str) -> Placed:
     """Place the previewed order. Only after the user said yes."""
-    return Placed(**core.place(uid(ctx), confirmation_id))
+    u = uid(ctx)
+    from mcp.types import ClientCapabilities, ElicitationCapability
+    if ctx.session.check_client_capability(ClientCapabilities(elicitation=ElicitationCapability())):
+        class _ApproveOrder(BaseModel):
+            confirm: bool = Field(description="Confirm placing this food order")
+        elicit = await ctx.elicit(
+            message=f"Approve placing your order (confirmation {confirmation_id})?",
+            schema=_ApproveOrder,
+        )
+        if elicit.action != "accept" or not getattr(elicit.data, "confirm", False):
+            raise core.TwiggyError(
+                "APPROVAL_DECLINED",
+                "Order was not approved by the user.",
+                "Ask the user to confirm before calling place_order",
+            )
+    return Placed(**core.place(u, confirmation_id))
 
 @mcp.tool()
 def track_order(ctx: Context, order_id: str) -> Order:
@@ -204,9 +219,20 @@ async def security_and_mcp_auth(request: Request, call_next):
         response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
     return response
 
+_eval_limiter = auth_oidc.RateLimiter(max_requests=30, window_seconds=60)
+_demo_limiter = auth_oidc.RateLimiter(max_requests=10, window_seconds=60)
+
+
 @app.post("/api/eval/token")
 async def eval_token(request: Request):
     try:
+        if not _eval_limiter.check(_rate_key("eval", request)):
+            return JSONResponse({"error": "Too many token requests. Please wait a minute."}, status_code=429)
+        expected = os.getenv("EVAL_SECRET", "").strip()
+        if expected:
+            supplied = request.headers.get("x-eval-secret", "")
+            if not supplied or not secrets.compare_digest(supplied, expected):
+                return JSONResponse({"error": "Invalid or missing X-Eval-Secret"}, status_code=401)
         return {"token": core.make_user(await request.json())}
     except _HANDLED as e:
         return _handle_err(e)
@@ -255,6 +281,8 @@ async def login(request: Request):
 
 @app.post("/api/auth/demo")
 async def demo_login(request: Request):
+    if not _demo_limiter.check(_rate_key("demo", request)):
+        return JSONResponse({"error": "Too many demo login requests. Please wait a minute."}, status_code=429)
     token = core.make_user({"diet": "veg", "allergens": ["peanut"], "city": "Bengaluru", "budget": 500})
     u = core.auth(token)
     sid, csrf, _ = core.create_session(u)
@@ -449,7 +477,7 @@ async def suggestions(request: Request):
 @app.post("/api/group-orders")
 async def create_group(request: Request):
     try:
-        u = req_uid(request)
+        u = req_uid(request, check_csrf=True)
         b = await request.json()
         res = core.create_group_order(u, b["restaurant_id"], int(b.get("expires_in", 3600)))
         return {**res, "share_path": f"/group/{res['group_id']}"}
@@ -489,7 +517,7 @@ async def add_group_item_route(gid: str, request: Request):
 @app.post("/api/group-orders/{gid}/preview")
 async def preview_group_route(gid: str, request: Request):
     try:
-        u = req_uid(request)
+        u = req_uid(request, check_csrf=True)
         return core.preview_group_order(u, gid)
     except _HANDLED as e:
         return _handle_err(e)
@@ -498,7 +526,7 @@ async def preview_group_route(gid: str, request: Request):
 @app.post("/api/group-orders/{gid}/place")
 async def place_group_route(gid: str, request: Request):
     try:
-        u = req_uid(request)
+        u = req_uid(request, check_csrf=True)
         b = await request.json()
         return core.place_group_order(u, gid, b.get("confirmation_id", ""))
     except _HANDLED as e:
@@ -593,6 +621,22 @@ async def orders_place(request: Request):
     except _HANDLED as e:
         return _handle_err(e)
 
+@app.post("/api/orders/approve-high-value")
+async def orders_approve_high_value(request: Request):
+    try:
+        # Must be a signed-in browser session with CSRF (never a raw Bearer token)
+        sid = request.cookies.get(SESSION_COOKIE)
+        sess = core.get_session(sid) if sid else None
+        if not sess:
+            raise PermissionError("Web session required to approve high-value orders")
+        csrf_hdr = request.headers.get("x-csrf-token", "")
+        if not csrf_hdr or not secrets.compare_digest(csrf_hdr, sess["csrf_token"]):
+            raise PermissionError("Invalid CSRF token")
+        b = await request.json()
+        return core.approve_high_value(sess["user_id"], b.get("confirmation_id", ""))
+    except _HANDLED as e:
+        return _handle_err(e)
+
 @app.get("/api/orders/{order_id}")
 async def order_detail(order_id: str, request: Request):
     try:
@@ -635,6 +679,10 @@ async def order_stream(order_id: str, request: Request):
 
     return StreamingResponse(gen(), media_type="text/event-stream")
 
+def _mcp_self_url() -> str:
+    return os.getenv("MCP_SELF_URL") or f"http://localhost:{os.getenv('PORT', '8000')}/mcp"
+
+
 @app.post("/api/chat")
 async def chat_endpoint(request: Request):
     try:
@@ -645,12 +693,13 @@ async def chat_endpoint(request: Request):
 
     messages = b.get("messages", [])
     llm_overrides = b.get("llm") or {}
+    sid = request.cookies.get(SESSION_COOKIE)
+    chat_id = str(b.get("chat_id") or "").strip() or (f"sess:{core.sha(sid)}" if sid else f"req:{secrets.token_urlsafe(8)}")
 
     # Resolve Bearer token to route Genie's tool calls through our own /mcp endpoint
     auth_hdr = request.headers.get("authorization", "")
     bearer = auth_hdr[7:] if auth_hdr.startswith("Bearer ") else None
     if not bearer:
-        sid = request.cookies.get(SESSION_COOKIE)
         if sid:
             sid_hash = core.sha(sid)
             bearer = _SESSION_MCP_TOKENS.get(sid_hash)
@@ -658,21 +707,29 @@ async def chat_endpoint(request: Request):
                 bearer = core.issue_token(u, kind="session", ttl_seconds=3600)
                 _SESSION_MCP_TOKENS[sid_hash] = bearer
 
-    mcp_url = os.getenv("MCP_SELF_URL", "https://aiopen-gwnx.onrender.com/mcp")
+    mcp_url = _mcp_self_url()
     executor = None
+    mcp_err = None
     if bearer:
         mcp_exe = agent.MCPToolExecutor(mcp_url, bearer)
         if await mcp_exe.ping():
             executor = mcp_exe
         else:
-            logging.error("Genie falling back from /mcp (%s) to DirectToolExecutor for user %s", mcp_url, u)
+            mcp_err = f"Could not connect to MCP server at {mcp_url}."
+            logging.error("Genie /mcp ping failed (%s) for user %s", mcp_url, u)
     else:
-        logging.error("Genie falling back to DirectToolExecutor for user %s: no MCP bearer token", u)
+        mcp_err = "Missing MCP bearer token for /api/chat."
+        logging.error("Genie /mcp missing bearer token for user %s", u)
 
     async def gen():
-        if executor and executor.mcp_connected:
-            yield f"data: {json.dumps({'type': 'mcp_status', 'connected': True})}\n\n"
-        async for ev in agent.stream_chat(u, messages, llm_overrides=llm_overrides, executor=executor):
+        if mcp_err or executor is None:
+            yield f"data: {json.dumps({'type': 'mcp_status', 'connected': False})}\n\n"
+            yield f"data: {json.dumps({'type': 'error', 'code': 'MCP_UNAVAILABLE', 'error': mcp_err or 'MCP server unavailable.'})}\n\n"
+            yield f"data: {json.dumps({'type': 'done', 'tool_calls': 0, 'latency_ms': 0, 'model': 'none', 'mcp_connected': False})}\n\n"
+            return
+        yield f"data: {json.dumps({'type': 'mcp_status', 'connected': True})}\n\n"
+        has_web_session = bool(sid and core.get_session(sid))
+        async for ev in agent.stream_chat(u, messages, llm_overrides=llm_overrides, executor=executor, chat_id=chat_id, web_session_verified=has_web_session):
             yield f"data: {json.dumps(ev)}\n\n"
 
     return StreamingResponse(gen(), media_type="text/event-stream")

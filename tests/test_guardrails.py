@@ -28,6 +28,9 @@ def test_high_value_needs_two_steps():
     u = user(); core.add(u, pick(lambda d: d["price"] > 100)["id"], 30)
     first = core.place(u, core.preview(u)["confirmation_id"])
     assert first["status"] == "SECOND_CONFIRMATION_REQUIRED"
+    with pytest.raises(core.TwiggyError, match="web-session approval"):
+        core.place(u, first["confirmation_id"])
+    core.approve_high_value(u, first["confirmation_id"])
     assert core.place(u, first["confirmation_id"])["status"] == "PLACED"
 
 def test_genie_order_gate():

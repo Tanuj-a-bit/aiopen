@@ -1,29 +1,55 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { Suspense, useEffect, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { Minus, Plus, Trash2, ShieldCheck, ArrowRight } from "lucide-react";
 import { apiFetch, CartState } from "@/lib/api";
 import { FoodPhoto } from "@/components/FoodPhoto";
 import { useApp } from "@/components/AppProvider";
 
-export default function CartPage() {
+function CartContent() {
   const { user, cart, updateCartQty, clearCart, refreshCart, setActiveOrderId } = useApp();
   const [preview, setPreview] = useState<CartState | null>(null);
   const [error, setError] = useState("");
+  const [approvedMsg, setApprovedMsg] = useState("");
   const [busy, setBusy] = useState(false);
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const approveCid = searchParams.get("approve");
+
+  useEffect(() => {
+    if (approveCid && user) {
+      setPreview((prev) => prev || { ...cart, confirmation_id: approveCid, needs_second_confirmation: true });
+    }
+  }, [approveCid, user, cart]);
 
   const handlePreview = async () => {
     setBusy(true);
     setError("");
+    setApprovedMsg("");
     try {
       const p = await apiFetch<CartState>("/api/orders/preview", { method: "POST" });
       setPreview(p);
     } catch (e: any) {
       setError(e.message);
     } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleApproveHighValue = async (cid: string) => {
+    setBusy(true);
+    setError("");
+    try {
+      await apiFetch("/api/orders/approve-high-value", {
+        method: "POST",
+        body: JSON.stringify({ confirmation_id: cid }),
+      });
+      setApprovedMsg("High-value order approved. Placing order…");
+      await handlePlace(cid);
+    } catch (e: any) {
+      setError(e.message);
       setBusy(false);
     }
   };
@@ -37,9 +63,6 @@ export default function CartPage() {
         body: JSON.stringify({ confirmation_id: cid }),
       });
       if (res.status === "SECOND_CONFIRMATION_REQUIRED") {
-        if (window.confirm(res.message)) {
-          return handlePlace(res.confirmation_id);
-        }
         setPreview({ ...cart, confirmation_id: res.confirmation_id, needs_second_confirmation: true });
         return;
       }
@@ -168,22 +191,43 @@ export default function CartPage() {
                   </p>
                   {preview.needs_second_confirmation && (
                     <p className="mt-1 font-semibold text-amber-700">
-                      Above ₹2,000: a second confirmation is required.
+                      Above ₹2,000: web-session approval is required before placing.
                     </p>
                   )}
+                  {approvedMsg && (
+                    <p className="mt-1 font-semibold text-emerald-700">{approvedMsg}</p>
+                  )}
                 </div>
-                <button
-                  onClick={() => handlePlace(preview.confirmation_id!)}
-                  disabled={busy}
-                  className="w-full rounded-full bg-brand px-5 py-3 text-sm font-bold text-white shadow-float hover:bg-brand-dark disabled:opacity-50"
-                >
-                  Confirm & place order
-                </button>
+                {preview.needs_second_confirmation ? (
+                  <button
+                    onClick={() => handleApproveHighValue(preview.confirmation_id!)}
+                    disabled={busy}
+                    className="w-full rounded-full bg-amber-600 px-5 py-3 text-sm font-bold text-white shadow-float hover:bg-amber-700 disabled:opacity-50"
+                  >
+                    Approve high-value order (&gt; ₹2,000)
+                  </button>
+                ) : (
+                  <button
+                    onClick={() => handlePlace(preview.confirmation_id!)}
+                    disabled={busy}
+                    className="w-full rounded-full bg-brand px-5 py-3 text-sm font-bold text-white shadow-float hover:bg-brand-dark disabled:opacity-50"
+                  >
+                    Confirm & place order
+                  </button>
+                )}
               </div>
             )}
           </div>
         </div>
       )}
     </div>
+  );
+}
+
+export default function CartPage() {
+  return (
+    <Suspense fallback={<div className="mx-auto max-w-4xl px-4 py-10 text-sm text-muted">Loading cart…</div>}>
+      <CartContent />
+    </Suspense>
   );
 }

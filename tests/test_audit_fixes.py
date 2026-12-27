@@ -171,7 +171,22 @@ def test_5_third_party_mcp_client_can_currently_self_confirm_above_2000(client):
         cid = _parse(await session.call_tool("preview_order", {}))["confirmation_id"]
         first = _parse(await session.call_tool("place_order", {"confirmation_id": cid}))
         assert first["status"] == "SECOND_CONFIRMATION_REQUIRED"
-        # A third-party model can immediately pass first["confirmation_id"] back without user input:
+        # External MCP client CANNOT satisfy the 2nd confirmation without web-session CSRF approval:
+        assert (await session.call_tool("place_order", {"confirmation_id": first["confirmation_id"]})).isError
+        # Bearer-only call to approve-high-value is rejected:
+        assert client.post("/api/orders/approve-high-value", headers={"Authorization": f"Bearer {tok}"}, json={"confirmation_id": first["confirmation_id"]}).status_code == 401
+        # Signed-in web session with CSRF approves it, then MCP place_order succeeds:
+        from fastapi.testclient import TestClient
+        u = core.auth(tok)
+        sid, csrf, _ = core.create_session(u)
+        web_c = TestClient(server.app)
+        web_c.cookies.set("twiggy_session", sid)
+        web_c.cookies.set("twiggy_csrf", csrf)
+        assert web_c.post(
+            "/api/orders/approve-high-value",
+            headers={"X-CSRF-Token": csrf},
+            json={"confirmation_id": first["confirmation_id"]},
+        ).status_code == 200
         second = _parse(await session.call_tool("place_order", {"confirmation_id": first["confirmation_id"]}))
         assert second["status"] == "PLACED"
 

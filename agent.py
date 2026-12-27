@@ -177,9 +177,12 @@ _HINGLISH_RE = re.compile(
 def is_hinglish(text: str) -> bool:
     return bool(_HINGLISH_RE.search(text or ""))
 
-def pending_confirmation(uid: int) -> str | None:
-    """The preview that existed BEFORE this turn, so the user has had a chance to see it."""
-    row = core.db.execute("SELECT id FROM confirmations WHERE user_id=? AND expires>?", (uid, time.time())).fetchone()
+def pending_confirmation(uid: int, chat_id: str | None = None) -> str | None:
+    """The preview that existed BEFORE this turn for this chat session, so MCP/REST or other chats cannot trigger it."""
+    if chat_id is not None:
+        row = core.db.execute("SELECT id FROM confirmations WHERE user_id=? AND chat_id=? AND expires>?", (uid, chat_id, time.time())).fetchone()
+    else:
+        row = core.db.execute("SELECT id FROM confirmations WHERE user_id=? AND chat_id IS NULL AND expires>?", (uid, time.time())).fetchone()
     return row and row[0]
 
 def gate_order(pending: str | None, last_user: str) -> str:
@@ -510,8 +513,9 @@ class DirectToolExecutor:
     """Calls core.py directly using the exact same contract as the MCP tools."""
     mcp_connected = False
 
-    def __init__(self, uid: int):
+    def __init__(self, uid: int, chat_id: str | None = None):
         self.uid = uid
+        self.chat_id = chat_id
 
     async def call(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         if name == "search_restaurants":
@@ -524,7 +528,7 @@ class DirectToolExecutor:
         if name == "view_cart":
             return core.view(self.uid)
         if name == "preview_order":
-            return core.preview(self.uid)
+            return core.preview(self.uid, chat_id=self.chat_id)
         if name == "place_order":
             return core.place(self.uid, args["confirmation_id"])
         if name == "track_order":
@@ -541,6 +545,7 @@ class MCPToolExecutor:
         self.bearer_token = bearer_token
         self.mcp_connected = False
         self._req_id = 0
+        self._session_id: str | None = None
 
     async def ping(self) -> bool:
         headers = {
@@ -561,6 +566,13 @@ class MCPToolExecutor:
         try:
             async with httpx.AsyncClient(timeout=5.0) as client:
                 r = await client.post(self.mcp_url, headers=headers, json=payload)
+                self._session_id = r.headers.get("mcp-session-id")
+                if r.status_code == 200 and self._session_id:
+                    await client.post(
+                        self.mcp_url,
+                        headers={**headers, "Mcp-Session-Id": self._session_id},
+                        json={"jsonrpc": "2.0", "method": "notifications/initialized"},
+                    )
                 self.mcp_connected = r.status_code == 200
         except Exception:
             self.mcp_connected = False
@@ -573,6 +585,8 @@ class MCPToolExecutor:
             "Accept": "application/json, text/event-stream",
             "Content-Type": "application/json",
         }
+        if self._session_id:
+            headers["Mcp-Session-Id"] = self._session_id
         payload = {
             "jsonrpc": "2.0",
             "id": self._req_id,
@@ -582,7 +596,14 @@ class MCPToolExecutor:
         async with httpx.AsyncClient(timeout=15.0) as client:
             r = await client.post(self.mcp_url, headers=headers, json=payload)
             r.raise_for_status()
-            data = r.json()
+            ctype = r.headers.get("content-type", "")
+            if "text/event-stream" in ctype:
+                data = {}
+                for line in r.text.splitlines():
+                    if line.startswith("data: "):
+                        data = json.loads(line[6:])
+            else:
+                data = r.json()
         self.mcp_connected = True
         if "error" in data:
             raise ValueError(data["error"].get("message", "MCP tool error"))
@@ -602,6 +623,7 @@ class AgentState(TypedDict):
     pending_tool_calls: list[dict[str, str]]
     events: list[dict[str, Any]]
     pending_cid: str | None
+    chat_id: str | None
     last_user: str
     stated_allergens: list[str]
     stated_max: int | None
@@ -804,8 +826,12 @@ def build_agent_graph(client: AsyncOpenAI, model: str, exe: Any, uid: int, max_s
                 tool_call_count += 1
                 emit({"type": "tool_call", "id": f"{tc_id}_p", "name": "preview_order", "args": {}})
                 res = await exe.call("preview_order", {})
+                if res.get("confirmation_id") and state.get("chat_id"):
+                    core.bind_confirmation_chat(uid, res["confirmation_id"], state["chat_id"])
                 emit({"type": "tool_result", "id": f"{tc_id}_p", "name": "preview_order", "result": res, "error": None})
                 emit({"type": "cart", "cart": res})
+            elif name == "preview_order" and not err and res.get("confirmation_id") and state.get("chat_id"):
+                core.bind_confirmation_chat(uid, res["confirmation_id"], state["chat_id"])
 
             convo.append({"role": "tool", "tool_call_id": tc_id, "content": json.dumps(res)})
 
@@ -840,6 +866,8 @@ async def stream_chat(
     llm_overrides: dict | None = None,
     executor: Any = None,
     max_steps: int = 8,
+    chat_id: str | None = None,
+    web_session_verified: bool = False,
 ) -> AsyncIterator[dict[str, Any]]:
     try:
         api_key, base_url, model = resolve_llm_config(llm_overrides)
@@ -856,18 +884,23 @@ async def stream_chat(
         yield {"type": "done", "tool_calls": 0, "latency_ms": 0, "model": "none"}
         return
 
-    exe = executor or DirectToolExecutor(uid)
+    exe = executor or DirectToolExecutor(uid, chat_id=chat_id)
     mcp_connected = bool(getattr(exe, "mcp_connected", False))
     last_user = next((str(m.get("content", "")) for m in reversed(messages) if m.get("role") == "user"), "")
     asked = next((str(m.get("content", "")) for m in reversed(messages) if m.get("role") == "assistant"), "")
     hinglish = is_hinglish(last_user)
-    pending = pending_confirmation(uid)
+    pending = pending_confirmation(uid, chat_id=chat_id)
     if pending and not YES.fullmatch(last_user):
         core.clear_confirmations(uid)
         pending = None
     if pending and YES.fullmatch(last_user):
         # A clear yes to a shown preview needs no model call
         t0 = time.time()
+        if web_session_verified:
+            try:
+                core.approve_high_value(uid, pending)
+            except Exception:
+                pass
         args = {"confirmation_id": pending}
         yield {"type": "tool_call", "id": "fast", "name": "place_order", "args": args}
         try:
@@ -954,6 +987,8 @@ async def stream_chat(
                 n_tools += 1
                 yield {"type": "tool_call", "id": "shortcut_prev", "name": "preview_order", "args": {}}
                 v = await exe.call("preview_order", {})
+                if v.get("confirmation_id") and chat_id:
+                    core.bind_confirmation_chat(uid, v["confirmation_id"], chat_id)
                 yield {"type": "tool_result", "id": "shortcut_prev", "name": "preview_order", "result": v, "error": None}
                 lines = ", ".join(f"{i['quantity']} × {i['name']}" for i in v["items"])
                 text = (f"Aapka cart: {lines}. Total ₹{v['total']}. Order karne ke liye 'haan' ya 'yes' boliye."
@@ -980,6 +1015,7 @@ async def stream_chat(
         "pending_tool_calls": [],
         "events": [],
         "pending_cid": pending,
+        "chat_id": chat_id,
         "last_user": last_user,
         "stated_allergens": stated_allergens,
         "stated_max": stated_max,

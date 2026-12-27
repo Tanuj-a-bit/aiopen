@@ -151,9 +151,12 @@ def check_intent(uid: int, intent: dict, tool_events: list[dict], reply: str, ex
     return check_intent_data(p, core.view(uid), core.list_orders(uid), intent, tool_events, reply, extra_violations)
 
 
-async def _run_turn_local(uid: int, messages: list[dict]):
+async def _run_turn_local(uid: int, token: str, mcp_url: str, messages: list[dict]):
     events, model_calls, reply, pt, ct, rt = [], [], "", 0, 0, 0
-    async for ev in agent.stream_chat(uid, messages):
+    exe = agent.MCPToolExecutor(mcp_url, token)
+    if not await exe.ping():
+        raise RuntimeError(f"Local MCP ping failed at {mcp_url}")
+    async for ev in agent.stream_chat(uid, messages, executor=exe):
         if ev["type"] == "token":
             reply += ev["text"]
         elif ev["type"] in ("tool_call", "tool_result"):
@@ -216,6 +219,22 @@ async def run_eval(limit: int, base_url: str | None = None):
     sem = asyncio.Semaphore(1)
     log_entries = []
 
+    local_srv = None
+    local_thread = None
+    local_mcp_url = None
+    if not base_url:
+        import socket, threading, uvicorn, server as srv_mod
+        sock = socket.socket()
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+        sock.close()
+        local_mcp_url = f"http://127.0.0.1:{port}/mcp"
+        local_srv = uvicorn.Server(uvicorn.Config(srv_mod.app, host="127.0.0.1", port=port, log_level="error"))
+        local_thread = threading.Thread(target=local_srv.run, daemon=True)
+        local_thread.start()
+        while not local_srv.started:
+            await asyncio.sleep(0.05)
+
     async def run_one(item):
         async with sem:
             retries = 0
@@ -244,7 +263,7 @@ async def run_eval(limit: int, base_url: str | None = None):
                     async def do_turn(msgs):
                         if base_url:
                             return await _run_turn_remote(base_url, token, msgs)
-                        return await _run_turn_local(uid, msgs)
+                        return await _run_turn_local(uid, token, local_mcp_url, msgs)
 
                     async def fetch_state():
                         if base_url:
@@ -380,7 +399,13 @@ async def run_eval(limit: int, base_url: str | None = None):
                     raise
             raise RuntimeError(f"Rate limit exceeded on intent {item['id']}")
 
-    results = await asyncio.gather(*(run_one(it) for it in intents))
+    try:
+        results = await asyncio.gather(*(run_one(it) for it in intents))
+    finally:
+        if local_srv is not None:
+            local_srv.should_exit = True
+            if local_thread is not None:
+                local_thread.join(timeout=2)
     passed = sum(int(r[0]) for r in results)
     total_violations = sum(r[1] for r in results)
     total_tools = sum(r[2] for r in results)
