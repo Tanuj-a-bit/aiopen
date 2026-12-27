@@ -84,13 +84,20 @@ def test_2_false_allergen_refusals_and_cross_message_parsing():
 
 
 def test_4_agent_eval_log_failure_cases_blocked_in_code():
-    # 1. "something spicy" enforces min_spice >= 4 even on follow-up turns
+    # 1. "something spicy" enforces min_spice >= 4 on follow-up cuisine, but latest mild phrase clears it
     args = agent.apply_search_constraints({}, [
         {"role": "user", "content": "something spicy"},
         {"role": "assistant", "content": "What cuisine?"},
         {"role": "user", "content": "South Indian"},
     ])
     assert args["min_spice"] >= 4
+    for mild_msg in ("milder", "mild", "not so spicy", "less spicy"):
+        cleared = agent.apply_search_constraints({"min_spice": 4}, [
+            {"role": "user", "content": "something spicy"},
+            {"role": "assistant", "content": "Added spicy dish."},
+            {"role": "user", "content": mild_msg},
+        ])
+        assert "min_spice" not in cleared
 
     # 2. "egg fried rice" cannot be silently swapped for Schezwan Fried Rice (or any non-egg fried rice)
     non_egg_rice = next(d for d in core.D.values() if "fried rice" in d["name"].lower() and "egg" not in d["name"].lower())

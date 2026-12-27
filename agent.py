@@ -366,19 +366,31 @@ _MAX_ETA_RE = re.compile(
     re.I,
 )
 
+_MILD_RE = re.compile(r"\b(?:milder|mild|not\s+(?:so\s+|too\s+)?spicy|less\s+spicy|non[-\s]+spicy|kam\s+(?:spicy|teekha|tikha))\b", re.I)
+_SPICY_RE = re.compile(r"\b(?:spicy|teekha|tikha|chatpata)\b", re.I)
+
+
 def apply_search_constraints(args: dict[str, Any], messages: list[dict[str, Any]]) -> dict[str, Any]:
-    """Enforce stated delivery time (max_eta) and 'spicy' (min_spice >= 4) in code."""
+    """Enforce stated delivery time (max_eta) and latest spice preference in code."""
     out = dict(args)
-    user_text = "\n".join(str(m.get("content", "")) for m in messages if m.get("role") == "user")
-    last_user = next((str(m.get("content", "")) for m in reversed(messages) if m.get("role") == "user"), "")
+    user_msgs = [str(m.get("content", "")) for m in messages if m.get("role") == "user"]
+    user_text = "\n".join(user_msgs)
     etas = [int(m.group(1) or m.group(2) or m.group(3)) for m in _MAX_ETA_RE.finditer(user_text)]
     if etas:
         cap = min(etas)
         cur = out.get("max_eta")
         out["max_eta"] = cap if cur is None else min(int(cur), cap)
-    if re.search(r"\b(?:spicy|teekha|tikha|chatpata)\b", user_text, re.I) and not re.search(r"\b(?:less|not|mild|non|kam)[-\s]+(?:spicy|teekha|tikha)\b", last_user, re.I):
+    wants_spicy: bool | None = None
+    for t in user_msgs:
+        if _MILD_RE.search(t):
+            wants_spicy = False
+        elif _SPICY_RE.search(t):
+            wants_spicy = True
+    if wants_spicy is True:
         cur_spice = out.get("min_spice")
         out["min_spice"] = 4 if cur_spice is None else max(4, int(cur_spice))
+    elif wants_spicy is False:
+        out.pop("min_spice", None)
     return out
 
 _CATALOG_DISHES = sorted({core.base_name(d["name"]) for d in core.D.values()}, key=len, reverse=True)
