@@ -955,7 +955,17 @@ def bind_confirmation_chat(uid, cid, chat_id):
     with db:
         db.execute("UPDATE confirmations SET chat_id=? WHERE id=? AND user_id=?", (chat_id, cid, uid))
 
+def _require_onboarding_complete(uid: int) -> None:
+    if not get_profile(uid).get("onboarding_complete", True):
+        raise TwiggyError(
+            "PROFILE_NOT_CONFIRMED",
+            "Please confirm your city, diet, and allergens before ordering.",
+            "Open /profile?onboarding=1 to confirm your profile.",
+        )
+
+
 def preview(uid, chat_id=None):
+    _require_onboarding_complete(uid)
     p, c = load(uid)
     total = check(p, c)
     v = view(uid)
@@ -1006,6 +1016,7 @@ def _claim_confirmation(uid, confirmation_id):
     return row
 
 def place(uid, confirmation_id):
+    _require_onboarding_complete(uid)
     if not confirmation_id or not str(confirmation_id).strip():
         raise TwiggyError("CONFIRMATION_REQUIRED", "confirmation_id is required", "Call preview_order first")
     with _user_lock(uid):
@@ -1639,6 +1650,7 @@ def add_group_item(gid: str, member_name: str, diet: str, member_allergens: list
 
 
 def preview_group_order(uid: int, gid: str) -> dict:
+    _require_onboarding_complete(uid)
     with _group_lock(gid):
         host_uid, rid, items, exp, closed = _load_group(gid)
         if host_uid != uid:
@@ -1669,6 +1681,7 @@ def preview_group_order(uid: int, gid: str) -> dict:
 
 
 def place_group_order(uid: int, gid: str, confirmation_id: str) -> dict:
+    _require_onboarding_complete(uid)
     if not confirmation_id or not str(confirmation_id).strip():
         raise TwiggyError("CONFIRMATION_REQUIRED", "confirmation_id is required", "Preview the group order first")
     with _group_lock(gid):

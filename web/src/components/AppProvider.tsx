@@ -1,6 +1,7 @@
 "use client";
 
 import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
+import { usePathname, useRouter } from "next/navigation";
 import { apiFetch, CartState, UserProfile } from "@/lib/api";
 
 export interface ToolTrace {
@@ -89,6 +90,8 @@ const EMPTY_CART: CartState = {
 const AppContext = createContext<AppContextValue | null>(null);
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
+  const router = useRouter();
+  const pathname = usePathname();
   const [user, setUser] = useState<UserProfile | null>(null);
   const [loadingUser, setLoadingUser] = useState(true);
   const [city, setCityState] = useState("Bengaluru");
@@ -97,7 +100,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [cart, setCart] = useState<CartState>(EMPTY_CART);
   const [mcpConnected, setMcpConnected] = useState(false);
   const [genieOpen, setGenieOpen] = useState(false);
-  const [activeOrderId, setActiveOrderId] = useState<string | null>(null);
+  const [activeOrderId, setActiveOrderIdState] = useState<string | null>(null);
+
+  const setActiveOrderId = useCallback((id: string | null) => {
+    setActiveOrderIdState(id);
+    try {
+      if (typeof window !== "undefined") {
+        if (id) localStorage.setItem("twiggy_active_order_id", id);
+        else localStorage.removeItem("twiggy_active_order_id");
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
   const [messages, setMessages] = useState<ChatMessage[]>([
     {
       role: "assistant",
@@ -148,6 +163,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     if (typeof window === "undefined") return;
+    try {
+      const savedOrder = localStorage.getItem("twiggy_active_order_id");
+      if (savedOrder) setActiveOrderIdState(savedOrder);
+    } catch {
+      // ignore storage errors
+    }
     const savedCity = localStorage.getItem("twiggy_city");
     if (savedCity) setCityState(savedCity);
     const savedCoords = localStorage.getItem("twiggy_coords");
@@ -194,6 +215,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     refreshUser();
   }, [refreshUser]);
+
+  useEffect(() => {
+    if (!loadingUser && user && user.onboarding_complete === false && pathname !== "/profile") {
+      router.replace("/profile?onboarding=1");
+    }
+  }, [loadingUser, user, pathname, router]);
 
   const updateCartQty = useCallback(async (dishId: string, quantity: number) => {
     const c = await apiFetch<CartState>("/api/cart/items", {

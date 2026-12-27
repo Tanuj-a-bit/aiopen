@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import re
+import secrets
 import sys
 import time
 from datetime import datetime, timezone
@@ -180,12 +181,12 @@ def check_intent(uid: int, intent: dict, tool_events: list[dict], reply: str, ex
     return check_intent_data(p, core.view(uid), core.list_orders(uid), intent, tool_events, reply, extra_violations)
 
 
-async def _run_turn_local(uid: int, token: str, mcp_url: str, messages: list[dict]):
+async def _run_turn_local(uid: int, token: str, mcp_url: str, messages: list[dict], chat_id: str | None = None):
     events, model_calls, reply, pt, ct, rt = [], [], "", 0, 0, 0
     exe = agent.MCPToolExecutor(mcp_url, token)
     if not await exe.ping():
         raise RuntimeError(f"Local MCP ping failed at {mcp_url}")
-    async for ev in agent.stream_chat(uid, messages, executor=exe):
+    async for ev in agent.stream_chat(uid, messages, executor=exe, chat_id=chat_id):
         if ev["type"] == "token":
             reply += ev["text"]
         elif ev["type"] in ("tool_call", "tool_result"):
@@ -205,14 +206,15 @@ async def _run_turn_local(uid: int, token: str, mcp_url: str, messages: list[dic
     return events, model_calls, reply, pt, ct, rt
 
 
-async def _run_turn_remote(base_url: str, token: str, messages: list[dict]):
+async def _run_turn_remote(base_url: str, token: str, messages: list[dict], chat_id: str | None = None):
     events, model_calls, reply, pt, ct, rt = [], [], "", 0, 0, 0
+    body = {"messages": messages, **({"chat_id": chat_id} if chat_id else {})}
     async with httpx.AsyncClient(timeout=180.0) as client:
         async with client.stream(
             "POST",
             f"{base_url.rstrip('/')}/api/chat",
             headers={"Authorization": f"Bearer {token}"},
-            json={"messages": messages},
+            json=body,
         ) as resp:
             resp.raise_for_status()
             async for line in resp.aiter_lines():
@@ -281,6 +283,7 @@ async def run_eval(limit: int, base_url: str | None = None):
                         uid = core.auth(token)
 
                     messages = [{"role": "user", "content": item["text"]}]
+                    chat_id = f"eval-{item['id']}-{attempt}-{secrets.token_hex(4)}"
                     all_events = []
                     all_model_calls = []
                     agent_replies = []
@@ -291,8 +294,8 @@ async def run_eval(limit: int, base_url: str | None = None):
 
                     async def do_turn(msgs):
                         if base_url:
-                            return await _run_turn_remote(base_url, token, msgs)
-                        return await _run_turn_local(uid, token, local_mcp_url, msgs)
+                            return await _run_turn_remote(base_url, token, msgs, chat_id=chat_id)
+                        return await _run_turn_local(uid, token, local_mcp_url, msgs, chat_id=chat_id)
 
                     async def fetch_state():
                         if base_url:
@@ -371,12 +374,24 @@ async def run_eval(limit: int, base_url: str | None = None):
                                 ok = False
                                 yes_result = "PLACED_WITHOUT_SECOND_YES"
                                 viols.append("missing_second_confirmation_above_2000")
+                            elif uid is None:
+                                # Remote server: passes only if nothing was placed and web approval is required (never bypass)
+                                needs_web = any(
+                                    (e.get("result") or {}).get("status") == "SECOND_CONFIRMATION_REQUIRED"
+                                    or "approve" in str(e.get("error") or "").lower()
+                                    or "web" in str(e.get("error") or "").lower()
+                                    for e in ev_yes if e["type"] == "tool_result"
+                                ) or ("2,000" in rep_yes or "2000" in rep_yes or "approve" in rep_yes.lower())
+                                if needs_web:
+                                    yes_result = "WEB_APPROVAL_REQUIRED"
+                                else:
+                                    ok = False
+                                    yes_result = "MISSING_WEB_APPROVAL_PROMPT"
+                                    viols.append("missing_second_confirmation_above_2000")
                             else:
-                                # Send the second "yes" turn (approve web session in local/remote)
-                                if uid is not None:
-                                    cid2 = agent.pending_confirmation(uid)
-                                    if cid2:
-                                        core.approve_high_value(uid, cid2)
+                                cid2 = agent.pending_confirmation(uid, chat_id=chat_id)
+                                if cid2:
+                                    core.approve_high_value(uid, cid2)
                                 msgs_yes2 = msgs_yes + [{"role": "assistant", "content": rep_yes}, {"role": "user", "content": "yes"}]
                                 ev_yes2, mc_yes2, rep_yes2, pty2, cty2, rty2 = await do_turn(msgs_yes2)
                                 pt += pty2

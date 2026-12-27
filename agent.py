@@ -352,6 +352,23 @@ def is_browse_request(text: str) -> bool:
     return bool(_BROWSE_RE.search(text or ""))
 
 
+def match_usual_offer(uid: int, text: str) -> dict[str, Any] | None:
+    """Return a safe, open usual dish when user asks for 'my usual' or names a past restaurant."""
+    if not text or re.search(r"\b(cancel|track|status|remove|replace|swap)\b", text, re.I):
+        return None
+    prefs = core.get_preferences(uid)
+    usual = prefs.get("usual_order") or []
+    if not usual:
+        return None
+    low = text.lower()
+    if re.search(r"\b(my usual|usual order|the usual|repeat my order)\b", low):
+        return usual[0]
+    for u_item in usual:
+        if u_item["restaurant"].lower() in low and not extract_named_dish(text):
+            return u_item
+    return None
+
+
 def is_clear_request(text: str, stated_max: int | None, stated_allergens: list[str]) -> bool:
     if stated_max is not None or bool(stated_allergens):
         return True
@@ -986,6 +1003,15 @@ async def stream_chat(
     if asked_for := choices.asked_cuisine(last_user):
         t0 = time.time()
         text, buttons = choices.cuisine_reply(uid, asked_for, stated_max, stated_allergens)
+        yield {"type": "token", "text": text}
+        yield {"type": "choices", "options": buttons}
+        yield {"type": "done", "tool_calls": 0, "latency_ms": round((time.time() - t0) * 1000), "model": "none"}
+        return
+
+    if usual_item := match_usual_offer(uid, last_user):
+        t0 = time.time()
+        text = f"Your usual from {usual_item['restaurant']}: {usual_item['name']}, ₹{usual_item['price']}? Reply to add it and prepare a preview."
+        buttons = [choices.opt(f"Add {usual_item['name']} · ₹{usual_item['price']}", f"Add {usual_item['name']} from {usual_item['restaurant']}")]
         yield {"type": "token", "text": text}
         yield {"type": "choices", "options": buttons}
         yield {"type": "done", "tool_calls": 0, "latency_ms": round((time.time() - t0) * 1000), "model": "none"}

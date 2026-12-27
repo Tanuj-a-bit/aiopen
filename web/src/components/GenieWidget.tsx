@@ -20,7 +20,7 @@ import {
   Volume2,
   VolumeX,
 } from "lucide-react";
-import { useApp } from "./AppProvider";
+import { useApp, ToolTrace } from "./AppProvider";
 import { getCsrfCookie } from "@/lib/api";
 
 const TOOL_LABELS: Record<string, string> = {
@@ -33,6 +33,33 @@ const TOOL_LABELS: Record<string, string> = {
   track_order: "Tracked order",
   cancel_order: "Cancelled order",
 };
+
+function summarizeTool(t: ToolTrace): string {
+  if (t.error) return t.error;
+  if (t.result === undefined) return "Running…";
+  if (t.name === "search_restaurants" || t.name === "get_menu") {
+    const n = t.result?.dishes?.length ?? 0;
+    return `Searched dishes: ${n} found`;
+  }
+  if (t.name === "add_to_cart") {
+    const n = t.result?.items?.length ?? 0;
+    return `Updated cart: ${n} item${n === 1 ? "" : "s"} (₹${t.result?.total ?? 0})`;
+  }
+  if (t.name === "view_cart") {
+    const n = t.result?.items?.length ?? 0;
+    return `Cart: ${n} item${n === 1 ? "" : "s"} (₹${t.result?.total ?? 0})`;
+  }
+  if (t.name === "preview_order") {
+    return `Preview ready: ₹${t.result?.total ?? 0}`;
+  }
+  if (t.name === "place_order") {
+    return t.result?.order_id ? `Order ${t.result.order_id}: ${t.result.status}` : (t.result?.message || t.result?.status || "Confirmation needed");
+  }
+  if (t.name === "track_order" || t.name === "cancel_order") {
+    return `Order ${t.result?.order_id || ""}: ${t.result?.status || "done"}`.trim();
+  }
+  return TOOL_LABELS[t.name] || t.name;
+}
 
 /** Render **bold** and `code` safely as React nodes without dangerouslySetInnerHTML. */
 function FormattedText({ text }: { text: string }) {
@@ -115,16 +142,17 @@ export function GenieWidget() {
         setLiveOrder(data);
         if (data.status === "DELIVERED" || data.status === "CANCELLED") {
           es.close();
+          setActiveOrderId(null);
         }
       } catch {
         // ignore malformed SSE chunk
       }
     };
     es.onerror = () => {
-      es.close();
+      // Let EventSource automatically reconnect on temporary errors
     };
     return () => es.close();
-  }, [activeOrderId]);
+  }, [activeOrderId, setActiveOrderId]);
 
   const sendMessage = async (textOverride?: string) => {
     const text = (textOverride ?? input).trim();
@@ -288,6 +316,39 @@ export function GenieWidget() {
     }
   };
 
+  const buildGreetingMessages = () => {
+    const base: {
+      role: "assistant" | "user";
+      text: string;
+      tools?: ToolTrace[];
+      choices?: { label: string; send: string; swap?: boolean; dish?: any }[];
+    }[] = [
+      {
+        role: "assistant",
+        text: "Hi! I'm Genie. Tell me what you're craving, your budget, or any allergies — I'll find safe dishes and prepare a cart preview for your confirmation.",
+        tools: [],
+      },
+    ];
+    const u = user?.preferences?.usual_order?.[0];
+    if (u) {
+      base.push({
+        role: "assistant",
+        text: `Your usual from ${u.restaurant}: ${u.name}, ₹${u.price}?`,
+        tools: [],
+        choices: [{ label: `Add ${u.name} · ₹${u.price}`, send: `Add ${u.name} from ${u.restaurant}` }],
+      });
+    }
+    return base;
+  };
+
+  useEffect(() => {
+    const u = user?.preferences?.usual_order?.[0];
+    if (u && messages.length === 1 && !messages.some((m) => m.text.includes("Your usual from"))) {
+      setMessages(buildGreetingMessages());
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.preferences?.usual_order]);
+
   const handleResetChat = () => {
     if (sending) return;
     setExpandedTool(null);
@@ -296,13 +357,7 @@ export function GenieWidget() {
         ? crypto.randomUUID()
         : Math.random().toString(36).slice(2)
     );
-    setMessages([
-      {
-        role: "assistant",
-        text: "Hi! I'm Genie. Tell me what you're craving, your budget, or any allergies — I'll find safe dishes and prepare a cart preview for your confirmation.",
-        tools: [],
-      },
-    ]);
+    setMessages(buildGreetingMessages());
   };
 
   const toggleVoice = () => {
@@ -431,7 +486,7 @@ export function GenieWidget() {
                             ) : (
                               <Loader2 className="h-3 w-3 animate-spin text-brand" />
                             )}
-                            <span>{TOOL_LABELS[t.name] || t.name}</span>
+                            <span>{summarizeTool(t)}</span>
                           </button>
                         );
                       })}

@@ -15,6 +15,7 @@ export interface UserProfile {
     order_count: number;
     favorite_restaurants: string[];
     favorite_dishes: string[];
+    usual_order?: { dish_id: string; name: string; restaurant: string; price: number; count: number }[];
   };
 }
 

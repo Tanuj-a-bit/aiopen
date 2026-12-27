@@ -73,7 +73,7 @@ All 8 tools expose typed Pydantic input and output schemas:
 
 ## Tests & Evals
 
-Run the automated test suite (`120 passed` locally with `DB_PATH=:memory:`, commit `4fab7a8`):
+Run the automated test suite (`123 passed` locally with `DB_PATH=:memory:`):
 
 ```bash
 pytest -v
@@ -88,9 +88,8 @@ python3 eval.py --limit 25 --base-url https://aiopen-gwnx.onrender.com
 
 ### Eval Results (`openai/gpt-oss-120b` on Groq, 25 intents from `data/intents.json`)
 
-- **Local `/mcp` run (`eval_logs/eval_20261227T073625Z.json`)**: `25/25 (100.0%)`, `4` passes needing clarification, `0` constraint violations, `2.40` avg tool calls, `31,852 ms` avg latency, `297,030` input + `27,656` output (`19,518` reasoning) tokens, `$0.0653` estimated cost.
-- **Previous baseline (`eval_logs/eval_20261226T155241Z.json`)**: `24/25 (96.0%)`, `2` passes needing clarification, `2` constraint violations (`repeated_clarification, no_previewed_cart` on intent 20; `0` safety violations). Fixed by forcing tool action after 1 clarifying question and enforcing clear-constraint tool calls in `agent.py`.
-- **Live Vercel & Render runs**: Pending redeploy with latest commit.
+- **Eval on current code**: not yet run.
+- **Older baseline (older version of code and grader, `eval_logs/eval_20261226T155241Z.json`)**: `24/25 (96.0%)`, `2` passes needing clarification, `2` constraint violations (`repeated_clarification, no_previewed_cart` on intent 20; `0` safety violations), `2.92` avg tool calls, `48,821 ms` avg latency, `$0.0811` estimated cost.
 
 ## AI Usage Log
 
