@@ -30,11 +30,14 @@ class Line(Dish):
     quantity: int
 class Cart(BaseModel):
     items: list[Line]; total: int; max_total: int | None; avoiding: list[str]; over_budget: bool; eta_minutes: int
+class CheckResult(BaseModel):
+    passed: bool; reason: str
 class Preview(Cart):
     confirmation_id: str; needs_second_confirmation: bool
     subtotal: int | None = None; delivery_fee: int = 0; platform_fee: int = 0
     delivery_address: str | None = None; expires_at: str | None = None
     expires_in_seconds: int = 300; budget_warning: str | None = None
+    cart_hash: str | None = None; checks: dict[str, CheckResult] | None = None; all_passed: bool = True
 class Placed(BaseModel):
     status: str; total: int; message: str; order_id: str | None = None; confirmation_id: str | None = None; approval_url: str | None = None
 class Order(BaseModel):
@@ -175,7 +178,10 @@ def _handle_err(e: Exception) -> JSONResponse:
     if isinstance(e, PermissionError):
         return JSONResponse({"error": str(e), "code": "UNAUTHORIZED", "message": str(e), "next_step": "Sign in or pass a valid Bearer token"}, status_code=401)
     if isinstance(e, core.TwiggyError):
-        return JSONResponse({"error": str(e), "code": e.code, "message": e.message, "next_step": e.next_step}, status_code=400)
+        body = {"error": str(e), "code": e.code, "message": e.message, "next_step": e.next_step}
+        if e.checks is not None:
+            body["checks"] = e.checks
+        return JSONResponse(body, status_code=400)
     return JSONResponse({"error": str(e), "code": "BAD_REQUEST", "message": str(e), "next_step": "Check your inputs and try again"}, status_code=400)
 
 _HANDLED = (PermissionError, ValueError, KeyError, TypeError, AttributeError) + core.IntegrityError

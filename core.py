@@ -351,11 +351,13 @@ def _user_lock(uid: int) -> threading.Lock:
 
 class TwiggyError(ValueError):
     """Structured error with code, plain message, and actionable next step (no stack traces)."""
-    def __init__(self, code: str, message: str, next_step: str):
+    def __init__(self, code: str, message: str, next_step: str, checks: dict | None = None):
         self.code = code
         self.message = message
         self.next_step = next_step
-        super().__init__(f"[{code}] {message}. Next: {next_step}")
+        self.checks = checks
+        extra = f" | checks={json.dumps(checks)}" if checks else ""
+        super().__init__(f"[{code}] {message}. Next: {next_step}{extra}")
 
 def allergens(names):
     out = set()
@@ -901,23 +903,92 @@ def save(uid, cart):
 def clear_confirmations(uid):
     with db: db.execute("DELETE FROM confirmations WHERE user_id=?", (uid,))
 
+def compute_cart_hash(p: dict, c: dict) -> str:
+    """SHA-256 of canonical JSON covering items, address, avoid, max_total, profile budget, diet, allergens, and city."""
+    canonical = json.dumps(
+        {
+            "items": {k: c["items"][k] for k in sorted(c.get("items") or {})},
+            "address": p.get("address") or "",
+            "avoid": sorted(c.get("avoid") or []),
+            "max_total": c.get("max_total"),
+            "budget": p.get("budget"),
+            "diet": p.get("diet"),
+            "allergens": sorted(p.get("allergens") or []),
+            "city": p.get("city"),
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+def preflight_report(p: dict, c: dict) -> dict:
+    """Evaluate allergens, diet, open status, and budget checks with pass/fail and reasons."""
+    user_avoid = set(p.get("allergens") or []) | set(c.get("avoid") or [])
+    allergen_fails, diet_fails, open_fails = [], [], []
+    subtotal = 0
+    for i, q in (c.get("items") or {}).items():
+        d = D[i]
+        r = R[d["restaurant_id"]]
+        subtotal += int(d["price"]) * int(q)
+        raw_al = d.get("allergens")
+        if raw_al is None or not d.get("allergens_known", True):
+            if user_avoid:
+                allergen_fails.append(f"{d['name']}: allergen information unavailable")
+        else:
+            hit = sorted(user_avoid & set(raw_al))
+            if hit:
+                allergen_fails.append(f"{d['name']}: contains allergen {', '.join(hit)}")
+        if d["veg_type"] not in DIETS[p["diet"]] or (p["diet"] == "jain" and not d.get("jain_friendly")):
+            diet_fails.append(f"{d['name']}: violates {p['diet']} diet")
+        if r["city"] != p["city"]:
+            open_fails.append(f"{d['name']}: restaurant is in {r['city']}, not {p['city']}")
+        elif not is_open(r):
+            open_fails.append(f"{d['name']}: restaurant is closed (open hours: {r['open_hours']})")
+
+    delivery_fee = 0
+    platform_fee = 0
+    total = subtotal + delivery_fee + platform_fee
+    if c.get("max_total") is not None and total > c["max_total"]:
+        budget_check = {"passed": False, "reason": f"Total ₹{total} exceeds the ₹{c['max_total']} limit for this order"}
+    elif total > p["budget"]:
+        budget_check = {"passed": True, "reason": f"Warning: Total ₹{total} exceeds default budget ₹{p['budget']} by ₹{total - p['budget']}"}
+    else:
+        budget_check = {"passed": True, "reason": "Within budget"}
+
+    checks = {
+        "allergens": {"passed": not allergen_fails, "reason": "; ".join(allergen_fails) if allergen_fails else "No avoided allergens found"},
+        "diet": {"passed": not diet_fails, "reason": "; ".join(diet_fails) if diet_fails else f"Matches {p['diet']} diet"},
+        "budget": budget_check,
+        "open": {"passed": not open_fails, "reason": "; ".join(open_fails) if open_fails else f"Restaurant is open and delivers to {p['city']}"},
+    }
+    return {
+        "cart_hash": compute_cart_hash(p, c),
+        "subtotal": subtotal,
+        "delivery_fee": delivery_fee,
+        "platform_fee": platform_fee,
+        "total": total,
+        "checks": checks,
+        "all_passed": all(ch["passed"] for ch in checks.values()),
+    }
+
+
 def check(p, c):
     if not c["items"]:
         raise TwiggyError("EMPTY_CART", "Cart is empty", "Search for dishes and add one with add_to_cart")
-    for i in c["items"]:
-        if why := problem(p, D[i], c["avoid"]):
-            code = ("ALLERGEN_BLOCKED" if "allergen" in why else
-                    "DIET_VIOLATION" if "diet" in why else
-                    "RESTAURANT_CLOSED" if "closed" in why else
-                    "CITY_MISMATCH")
-            next_step = ("Search for open restaurants" if code == "RESTAURANT_CLOSED"
-                         else "Search for safe dishes matching your profile")
-            raise TwiggyError(code, f"{D[i]['name']}: {why}", next_step)
-    total = sum(D[i]["price"] * q for i, q in c["items"].items())
-    if c["max_total"] is not None and total > c["max_total"]:
-        raise TwiggyError("BUDGET_EXCEEDED", f"Total ₹{total} exceeds the ₹{c['max_total']} limit for this order",
-                          "Remove an item, lower quantity, or raise max_total")
-    return total
+    report = preflight_report(p, c)
+    checks = report["checks"]
+    if not checks["allergens"]["passed"]:
+        raise TwiggyError("ALLERGEN_BLOCKED", checks["allergens"]["reason"], "Search for safe dishes matching your profile", checks=checks)
+    if not checks["diet"]["passed"]:
+        raise TwiggyError("DIET_VIOLATION", checks["diet"]["reason"], "Search for safe dishes matching your profile", checks=checks)
+    if not checks["open"]["passed"]:
+        code = "CITY_MISMATCH" if "not " in checks["open"]["reason"] else "RESTAURANT_CLOSED"
+        next_step = "Search for open restaurants" if code == "RESTAURANT_CLOSED" else "Search for safe dishes matching your profile"
+        raise TwiggyError(code, checks["open"]["reason"], next_step, checks=checks)
+    if not checks["budget"]["passed"]:
+        raise TwiggyError("BUDGET_EXCEEDED", checks["budget"]["reason"], "Remove an item, lower quantity, or raise max_total", checks=checks)
+    return report["total"]
 
 def add(uid, dish_id, quantity=1, replace=False, avoid_allergens=None, max_total=None):
     p, c = load(uid)
@@ -968,9 +1039,14 @@ def preview(uid, chat_id=None):
     _require_onboarding_complete(uid)
     p, c = load(uid)
     total = check(p, c)
+    report = preflight_report(p, c)
     v = view(uid)
     exp_ts = time.time() + 300
-    cid = confirmation(uid, {"items": c["items"], "total": total, "second": False}, chat_id=chat_id)
+    cid = confirmation(
+        uid,
+        {"items": c["items"], "cart_hash": report["cart_hash"], "total": total, "second": False},
+        chat_id=chat_id,
+    )
     budget_warning = (
         f"Total ₹{total} exceeds your ₹{p['budget']} budget by ₹{total - p['budget']}"
         if v["over_budget"] else None
@@ -979,9 +1055,13 @@ def preview(uid, chat_id=None):
         **v,
         "confirmation_id": cid,
         "needs_second_confirmation": total > 2000,
-        "subtotal": total,
-        "delivery_fee": 0,
-        "platform_fee": 0,
+        "subtotal": report["subtotal"],
+        "delivery_fee": report["delivery_fee"],
+        "platform_fee": report["platform_fee"],
+        "total": report["total"],
+        "cart_hash": report["cart_hash"],
+        "checks": report["checks"],
+        "all_passed": report["all_passed"],
         "delivery_address": p.get("address") or f"{p['city']} centre",
         "expires_at": datetime.fromtimestamp(exp_ts, timezone(timedelta(hours=5, minutes=30))).isoformat(),
         "expires_in_seconds": 300,
@@ -1028,8 +1108,9 @@ def place(uid, confirmation_id):
             raise TwiggyError("INVALID_CONFIRMATION", "Group confirmation must be placed via group checkout", "Place the group order from the group page")
         p, c = load(uid)
         total = check(p, c)
-        if snap["items"] != c["items"] or snap["total"] != total:
-            raise TwiggyError("CART_CHANGED", "Cart changed after preview", "Call preview_order again")
+        cur_hash = compute_cart_hash(p, c)
+        if snap["items"] != c["items"] or snap["total"] != total or (snap.get("cart_hash") and snap["cart_hash"] != cur_hash):
+            raise TwiggyError("CART_CHANGED", "Cart or profile changed after preview", "Call preview_order again")
         if total > 2000 and not snap["second"]:
             new = confirmation(uid, {**snap, "second": True, "second_approved": False}, chat_id=snap.get("chat_id"))
             return {"status": "SECOND_CONFIRMATION_REQUIRED", "total": total, "confirmation_id": new,
