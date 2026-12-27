@@ -1342,7 +1342,7 @@ def restaurant_summary(p, r, origin=None):  # description deliberately omitted (
     }
 
 def list_restaurants(uid=None, city=None, cuisine=None, query=None, open_only=False, min_rating=None,
-                     user_city=None, lat=None, lng=None):
+                     max_eta=None, max_price=None, veg_only=False, user_city=None, lat=None, lng=None):
     p = load(uid)[0] if uid else None
     # Determine origin for location-based ordering
     origin = None
@@ -1364,8 +1364,13 @@ def list_restaurants(uid=None, city=None, cuisine=None, query=None, open_only=Fa
         if cuisine and cuisine.lower() != "all" and r["cuisine"].lower() != cuisine.lower(): continue
         if query and query.lower() not in f"{r['name']} {r['cuisine']} {r['city']}".lower(): continue
         if min_rating is not None and r["rating"] < min_rating: continue
+        if veg_only or max_price is not None:
+            r_dishes = [d for d in D.values() if d["restaurant_id"] == r["id"]]
+            if not any((not veg_only or d["veg_type"] == "veg") and (max_price is None or d["price"] <= max_price) for d in r_dishes):
+                continue
         s = restaurant_summary(p, r, origin=origin)
         if open_only and not s["is_open_now"]: continue
+        if max_eta is not None and s["eta_minutes"] > max_eta: continue
         out.append(s)
 
     if origin is not None or ref_city:
@@ -1401,7 +1406,8 @@ def get_restaurant_menu(uid, restaurant_id, include_unsafe=False, lat=None, lng=
     return {"restaurant": restaurant_summary(p, r, origin=origin), "dishes": sorted(dishes_out, key=key_fn)}
 
 def list_all_dishes(uid=None, city=None, cuisine=None, query=None, open_only=False, veg_only=False,
-                    max_price=None, user_city=None, lat=None, lng=None, offset=0, limit=24, sort_by="eta_rating"):
+                    max_price=None, min_rating=None, max_eta=None, user_city=None, lat=None, lng=None,
+                    offset=0, limit=24, sort_by="eta_rating"):
     p, c = load(uid) if uid else (None, {"avoid": []})
     origin = None
     ref_city = user_city or (p["city"] if p else None)
@@ -1422,6 +1428,7 @@ def list_all_dishes(uid=None, city=None, cuisine=None, query=None, open_only=Fal
         if query and query.lower() not in f"{d['name']} {r['name']} {r['cuisine']} {r['city']}".lower(): continue
         if veg_only and d["veg_type"] != "veg": continue
         if max_price is not None and d["price"] > max_price: continue
+        if min_rating is not None and d["rating"] < min_rating: continue
         open_now = is_open(r)
         if open_only and not open_now: continue
 
@@ -1429,6 +1436,8 @@ def list_all_dishes(uid=None, city=None, cuisine=None, query=None, open_only=Fal
             travel, dist = travel_minutes_between(origin["lat"], origin["lng"], r["lat"], r["lng"])
         else:
             travel, dist = 10, None
+        eta_min = round(d["prep_minutes"] + travel)
+        if max_eta is not None and eta_min > max_eta: continue
         why = problem(p, d, c["avoid"]) if p else (None if open_now else f"restaurant is closed (open hours: {r['open_hours']})")
         out.append({
             "dish_id": d["id"], "name": d["name"], "restaurant_id": r["id"], "restaurant": r["name"],

@@ -23,6 +23,10 @@ export default function HomePage() {
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [openOnly, setOpenOnly] = useState<boolean>(false);
   const [cityOnly, setCityOnly] = useState<boolean>(false);
+  const [vegOnly, setVegOnly] = useState<boolean>(false);
+  const [maxPrice, setMaxPrice] = useState<string>("");
+  const [minRating, setMinRating] = useState<string>("");
+  const [maxEta, setMaxEta] = useState<string>("");
   const [dishSort, setDishSort] = useState<"eta_rating" | "rating_eta">("eta_rating");
   const [loading, setLoading] = useState(true);
   const [totalCount, setTotalCount] = useState<number>(120);
@@ -51,6 +55,10 @@ export default function HomePage() {
     }
     if (selectedCuisine) params.set("cuisine", selectedCuisine);
     if (searchQuery.trim()) params.set("query", searchQuery.trim());
+    if (vegOnly) params.set("veg_only", "true");
+    if (maxPrice) params.set("max_price", maxPrice);
+    if (minRating) params.set("min_rating", minRating);
+    if (maxEta) params.set("max_eta", maxEta);
 
     if (viewMode === "restaurants") {
       apiFetch<{ restaurants: RestaurantSummary[]; cuisines?: string[]; total?: number }>(
@@ -79,7 +87,7 @@ export default function HomePage() {
         .catch(() => setDishes([]))
         .finally(() => setLoading(false));
     }
-  }, [viewMode, city, coords, selectedCuisine, searchQuery, openOnly, cityOnly, dishSort]);
+  }, [viewMode, city, coords, selectedCuisine, searchQuery, openOnly, cityOnly, vegOnly, maxPrice, minRating, maxEta, dishSort]);
 
   const loadMoreDishes = async () => {
     const params = new URLSearchParams({
@@ -97,6 +105,14 @@ export default function HomePage() {
     }
     if (selectedCuisine) params.set("cuisine", selectedCuisine);
     if (searchQuery.trim()) params.set("query", searchQuery.trim());
+    if (vegOnly) params.set("veg_only", "true");
+    if (maxPrice) params.set("max_price", maxPrice);
+    if (minRating) params.set("min_rating", minRating);
+    if (maxEta) params.set("max_eta", maxEta);
+    if (vegOnly) params.set("veg_only", "true");
+    if (maxPrice) params.set("max_price", maxPrice);
+    if (minRating) params.set("min_rating", minRating);
+    if (maxEta) params.set("max_eta", maxEta);
     const d = await apiFetch<{ dishes: any[] }>(`/api/dishes?${params.toString()}`);
     setDishes((prev) => [...prev, ...(d.dishes || [])]);
   };
@@ -395,6 +411,66 @@ export default function HomePage() {
             >
               {city} only
             </button>
+
+            <button
+              onClick={() => setVegOnly((v) => !v)}
+              className={`rounded-full border px-3.5 py-2 text-xs font-semibold transition ${
+                vegOnly
+                  ? "border-emerald-600 bg-emerald-50 text-emerald-700"
+                  : "border-zinc-200 bg-white text-zinc-700 hover:border-zinc-300"
+              }`}
+            >
+              Veg only
+            </button>
+
+            <select
+              value={selectedCuisine}
+              onChange={(e) => setSelectedCuisine(e.target.value)}
+              aria-label="Filter by cuisine"
+              className="rounded-full border border-zinc-200 bg-white px-3 py-2 text-xs font-semibold text-zinc-700 outline-none focus:border-brand"
+            >
+              <option value="">All cuisines</option>
+              {cuisines.map((c) => (
+                <option key={c} value={c}>{c}</option>
+              ))}
+            </select>
+
+            <select
+              value={maxPrice}
+              onChange={(e) => setMaxPrice(e.target.value)}
+              aria-label="Max price"
+              className="rounded-full border border-zinc-200 bg-white px-3 py-2 text-xs font-semibold text-zinc-700 outline-none focus:border-brand"
+            >
+              <option value="">Any price</option>
+              <option value="150">Under ₹150</option>
+              <option value="250">Under ₹250</option>
+              <option value="350">Under ₹350</option>
+              <option value="500">Under ₹500</option>
+            </select>
+
+            <select
+              value={minRating}
+              onChange={(e) => setMinRating(e.target.value)}
+              aria-label="Min rating"
+              className="rounded-full border border-zinc-200 bg-white px-3 py-2 text-xs font-semibold text-zinc-700 outline-none focus:border-brand"
+            >
+              <option value="">Any rating</option>
+              <option value="4.0">4.0+ ★</option>
+              <option value="4.3">4.3+ ★</option>
+              <option value="4.5">4.5+ ★</option>
+            </select>
+
+            <select
+              value={maxEta}
+              onChange={(e) => setMaxEta(e.target.value)}
+              aria-label="Max delivery ETA"
+              className="rounded-full border border-zinc-200 bg-white px-3 py-2 text-xs font-semibold text-zinc-700 outline-none focus:border-brand"
+            >
+              <option value="">Any ETA</option>
+              <option value="25">≤ 25 min</option>
+              <option value="35">≤ 35 min</option>
+              <option value="45">≤ 45 min</option>
+            </select>
 
             {viewMode === "dishes" && (
               <select
