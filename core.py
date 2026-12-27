@@ -1038,7 +1038,11 @@ def _require_onboarding_complete(uid: int) -> None:
 def preview(uid, chat_id=None):
     _require_onboarding_complete(uid)
     p, c = load(uid)
-    total = check(p, c)
+    try:
+        total = check(p, c)
+    except Exception:
+        clear_confirmations(uid)
+        raise
     report = preflight_report(p, c)
     v = view(uid)
     exp_ts = time.time() + 300
