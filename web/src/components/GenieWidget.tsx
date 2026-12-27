@@ -125,10 +125,14 @@ export function GenieWidget() {
   }, [messages, genieOpen, liveOrder]);
 
   useEffect(() => {
+    if (!user) setLiveOrder(null);
+  }, [user]);
+
+  useEffect(() => {
     if (!activeOrderId) {
-      setLiveOrder(null);
       return;
     }
+    setLiveOrder((prev) => (prev && prev.order_id !== activeOrderId ? null : prev));
     const es = new EventSource(`/api/orders/${encodeURIComponent(activeOrderId)}/stream`, {
       withCredentials: true,
     });
@@ -142,6 +146,11 @@ export function GenieWidget() {
         setLiveOrder(data);
         if (data.status === "DELIVERED" || data.status === "CANCELLED") {
           es.close();
+          try {
+            localStorage.removeItem("twiggy_active_order_id");
+          } catch {
+            // ignore storage errors
+          }
           setActiveOrderId(null);
         }
       } catch {
@@ -582,6 +591,17 @@ export function GenieWidget() {
                 >
                   Track
                 </Link>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLiveOrder(null);
+                    setActiveOrderId(null);
+                  }}
+                  aria-label="Dismiss order status"
+                  className="rounded-full p-0.5 text-emerald-700 hover:bg-emerald-100"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
               </div>
             </div>
           )}
