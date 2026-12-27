@@ -65,7 +65,7 @@ export default function LoginPage() {
             allergens: allergens.split(",").map((s) => s.trim()).filter(Boolean),
             budget: Number(budget) || 500,
             address: address.trim() || null,
-            ...(coords ? { lat: coords.lat, lng: coords.lng } : {}),
+            ...(coords ? { lat: coords.lat, lng: coords.lng, exact_gps: true } : {}),
           },
         }),
       });

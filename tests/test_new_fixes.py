@@ -140,6 +140,13 @@ def test_5_delivery_location_coords_saved_same_city_validated_and_fallback():
     assert p2["eta_location_source"] == "city_centre"
 
 
+    # With explicit exact_gps=True (live browser geolocation), real coordinates are stored even when far
+    p3 = core.update_profile(u, {"city": "Bengaluru", "lat": del_r["lat"], "lng": del_r["lng"], "exact_gps": True})
+    assert abs(p3["lat"] - del_r["lat"]) < 1e-6
+    assert abs(p3["lng"] - del_r["lng"]) < 1e-6
+    assert p3["eta_location_source"] == "gps"
+
+
 def test_6_placed_model_keeps_approval_url():
     import server
     p = server.Placed(

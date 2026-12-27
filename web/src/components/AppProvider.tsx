@@ -146,6 +146,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         localStorage.setItem("twiggy_coords", JSON.stringify(nextCoords));
         localStorage.setItem("twiggy_city", nearest);
         localStorage.removeItem("twiggy_loc_dismissed");
+        apiFetch("/api/me", {
+          method: "PATCH",
+          body: JSON.stringify({ lat: nextCoords.lat, lng: nextCoords.lng, exact_gps: true }),
+        }).catch(() => {});
       },
       () => {
         setLocationStatus("denied");

@@ -383,12 +383,12 @@ def ensure_email_available(email: str):
         raise ValueError("An account with this email already exists. Please sign in.")
     return norm
 
-def _resolve_city_coords(city, lat=None, lng=None):
+def _resolve_city_coords(city, lat=None, lng=None, exact_gps=False):
     cx, cy = _city_coords(city)
     if lat is not None and lng is not None:
         _validate_coords(lat, lng)
         la, lo = float(lat), float(lng)
-        if _distance_km(la, lo, cx, cy) <= 60.0:
+        if exact_gps or _distance_km(la, lo, cx, cy) <= 60.0:
             return la, lo, "gps"
     return cx, cy, "city_centre"
 
@@ -1212,10 +1212,10 @@ def update_profile(uid, updates):
         city_changed = city != p["city"]
         p["city"] = city
         if "lat" in updates or "lng" in updates or city_changed:
-            la, lo, src = _resolve_city_coords(p["city"], updates.get("lat"), updates.get("lng"))
+            la, lo, src = _resolve_city_coords(p["city"], updates.get("lat"), updates.get("lng"), bool(updates.get("exact_gps")))
             p["lat"], p["lng"], p["eta_location_source"] = la, lo, src
     elif "lat" in updates or "lng" in updates:
-        la, lo, src = _resolve_city_coords(p["city"], updates.get("lat"), updates.get("lng"))
+        la, lo, src = _resolve_city_coords(p["city"], updates.get("lat"), updates.get("lng"), bool(updates.get("exact_gps")))
         p["lat"], p["lng"], p["eta_location_source"] = la, lo, src
     if "budget" in updates and updates["budget"] is not None:
         b = int(updates["budget"])

@@ -47,7 +47,7 @@ export default function ProfilePage() {
         allergens,
         budget: Number(form.budget) || 500,
         address: form.address,
-        ...(coords ? { lat: coords.lat, lng: coords.lng } : {}),
+        ...(coords ? { lat: coords.lat, lng: coords.lng, exact_gps: true } : {}),
       };
       if (form.password.trim()) {
         payload.password = form.password;
