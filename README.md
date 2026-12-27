@@ -50,7 +50,7 @@ All 8 tools expose typed Pydantic input and output schemas:
 | `add_to_cart` | Set dish quantity (`0` removes), persist request-level `avoid_allergens` / `exclude_allergens` and `max_total`, invalidate prior `confirmation_id`s |
 | `view_cart` | Show current cart items, total, `max_total`, `avoiding`, `over_budget`, and `eta_minutes` |
 | `preview_order` | Validate cart and return a single-use, 5-minute `confirmation_id`, fees, delivery address, expiry, and `budget_warning` |
-| `place_order` | Atomically claim `confirmation_id` via `DELETE ... RETURNING` and place order (or return `SECOND_CONFIRMATION_REQUIRED` above ₹2,000) |
+| `place_order` | Atomically claim `confirmation_id` via `DELETE ... RETURNING` and place order (uses MCP elicitation when supported, and requires web-session CSRF approval above ₹2,000) |
 | `track_order` | Order status from the time-based simulator (`PLACED` → `ACCEPTED` → `PREPARING` → `OUT_FOR_DELIVERY` → `DELIVERED`, or `CANCELLED`) |
 | `cancel_order` | Cancel an order while `PLACED` or `ACCEPTED` (returns `CANCELLATION_NOT_ALLOWED` once `PREPARING` or later) |
 
@@ -67,7 +67,9 @@ All 8 tools expose typed Pydantic input and output schemas:
 | **G1** Streaming + Tool Trace | Done | True token-by-token SSE streaming with expandable tool-call pills |
 | **G2** Preference Memory | Done | Suggests safe, currently open `usual_order` items from past orders |
 | **G3** Live Chat Order Tracking | Done | `/api/orders/{order_id}/stream` SSE status updates inside the Genie panel |
-| **Bonus** Voice & Hinglish | Done | Web Speech API speech-in (`SpeechRecognition`) & speech-out (`speechSynthesis` with mute toggle) + Hinglish budget/allergy extraction (`bina`, `nahi chahiye`, `ke andar`) |
+| **Bonus** Voice & Hinglish | Done | Web Speech API speech-in (`SpeechRecognition`) & speech-out (`speechSynthesis` with mute toggle) + Hinglish ordering, quantity, swap, budget, and allergy phrasing |
+| **Bonus** Time & Weather | Done | Open-Meteo weather (2s timeout, time-of-day fallback) powering the `"Suggested now"` row of safe, open dishes (`/api/suggestions`) |
+| **Bonus** Group Orders | Done | Expiring share links (`/group/[id]`) where guests add items checked per-person in `core.py` and only the host can preview/place |
 
 ## Tests & Evals
 
