@@ -56,6 +56,7 @@ _load_dotenv()
 class _DB:
     """Thin DB adapter: Postgres (DATABASE_URL) or Supabase REST (SUPABASE_URL + SUPABASE_SECRET_KEY). SQLite only for :memory: tests."""
     def __init__(self):
+        self._lock = threading.RLock()
         self.url = os.getenv("DATABASE_URL", "")
         self.sb_url = os.getenv("SUPABASE_URL", "").rstrip("/")
         self.sb_key = os.getenv("SUPABASE_SECRET_KEY", "")
@@ -319,16 +320,23 @@ class _DB:
             return cur
         if self.is_supabase:
             return self._sb_exec(sql, params)
-        return self.conn.execute(sql, params)
+        with self._lock:
+            return _Rows(self.conn.execute(sql, params).fetchall())
 
     def __enter__(self):
         if self.conn:
+            if not self.is_pg:
+                self._lock.acquire()
             self.conn.__enter__()
         return self
 
     def __exit__(self, *args):
         if self.conn:
-            return self.conn.__exit__(*args)
+            try:
+                return self.conn.__exit__(*args)
+            finally:
+                if not self.is_pg:
+                    self._lock.release()
         return False
 
 db = _DB()
@@ -578,18 +586,18 @@ def request_password_reset_otp(email: str) -> dict:
     if not norm_email or "@" not in norm_email:
         raise ValueError("Please enter a valid email address")
     row = db.execute("SELECT id,password,google_sub FROM users WHERE email=?", (norm_email,)).fetchone()
-    if not row:
-        raise ValueError("No account found with this email address")
-    key = f"reset:{norm_email}"
-    otp = str(secrets.randbelow(900000) + 100000)
-    payload = json.dumps({"user_id": row[0]})
-    with db:
-        db.execute("DELETE FROM email_otps WHERE email=?", (key,))
-        db.execute("INSERT INTO email_otps(email,otp_hash,payload,attempts,expires) VALUES(?,?,?,0,?)",
-                   (key, sha(otp), payload, time.time() + 600))
-    sent_email = _send_otp_email(norm_email, otp, purpose="reset")
-    if not sent_email:
-        raise ValueError("Could not send password reset email. Please try again later.")
+    if row:
+        key = f"reset:{norm_email}"
+        otp = str(secrets.randbelow(900000) + 100000)
+        payload = json.dumps({"user_id": row[0]})
+        with db:
+            db.execute("DELETE FROM email_otps WHERE email=?", (key,))
+            db.execute("INSERT INTO email_otps(email,otp_hash,payload,attempts,expires) VALUES(?,?,?,0,?)",
+                       (key, sha(otp), payload, time.time() + 600))
+        try:
+            _send_otp_email(norm_email, otp, purpose="reset")
+        except Exception:
+            pass
     return {"sent": True, "email": norm_email, "delivery": "email"}
 
 def verify_password_reset_otp(email: str, otp: str, new_password: str) -> str:

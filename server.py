@@ -228,11 +228,6 @@ async def eval_token(request: Request):
     try:
         if not _eval_limiter.check(_rate_key("eval", request)):
             return JSONResponse({"error": "Too many token requests. Please wait a minute."}, status_code=429)
-        expected = os.getenv("EVAL_SECRET", "").strip()
-        if expected:
-            supplied = request.headers.get("x-eval-secret", "")
-            if not supplied or not secrets.compare_digest(supplied, expected):
-                return JSONResponse({"error": "Invalid or missing X-Eval-Secret"}, status_code=401)
         return {"token": core.make_user(await request.json())}
     except _HANDLED as e:
         return _handle_err(e)

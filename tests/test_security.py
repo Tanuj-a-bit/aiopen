@@ -224,9 +224,16 @@ def test_forgot_password_otp_reset_and_session_invalidation(client, monkeypatch)
     monkeypatch.setattr(core, "_send_otp_email", fake_send)
     auth_oidc.auth_limiter.reset()
 
-    # Unknown email rejected
+    # Unknown email returns the same response without sending mail
+    sent_calls = []
+    def fake_send_track(email, otp, purpose="signup"):
+        sent_calls.append(email)
+        return fake_send(email, otp, purpose=purpose)
+    monkeypatch.setattr(core, "_send_otp_email", fake_send_track)
     miss = client.post("/api/auth/forgot-password/send-otp", json={"email": "nobody@example.com"})
-    assert miss.status_code == 400
+    assert miss.status_code == 200
+    assert miss.json() == {"sent": True, "email": "nobody@example.com", "delivery": "email"}
+    assert sent_calls == []
 
     # Create user and log in to get an existing session
     core.make_user({"diet": "veg", "city": "Bengaluru"}, email="resetme@example.com", password="oldpassword1")
@@ -282,11 +289,12 @@ def test_api_signup_removed_and_demo_otp_disabled_by_default(client, monkeypatch
     assert r.status_code == 400
     assert "demo_otp" not in r.json()
 
-    # Password reset NEVER returns demo_otp even when ALLOW_DEMO_OTP=1
+    # Password reset NEVER returns demo_otp even when ALLOW_DEMO_OTP=1, and returns the same response even if send fails
     monkeypatch.setenv("ALLOW_DEMO_OTP", "1")
     core.make_user({"diet": "veg", "city": "Bengaluru"}, email="resetnodemo@example.com", password="oldpassword1")
     r_reset = client.post("/api/auth/forgot-password/send-otp", json={"email": "resetnodemo@example.com"})
-    assert r_reset.status_code == 400
+    assert r_reset.status_code == 200
+    assert r_reset.json() == {"sent": True, "email": "resetnodemo@example.com", "delivery": "email"}
     assert "demo_otp" not in r_reset.json()
 
 

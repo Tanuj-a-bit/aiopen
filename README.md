@@ -25,7 +25,7 @@ curl -X POST https://aiopen-mu.vercel.app/api/eval/token \
   -d '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}'
 ```
 
-Returns `{"token": "..."}` (valid for 30 days by default via `MCP_TOKEN_TTL_SECONDS`). Also works directly against `https://aiopen-gwnx.onrender.com/api/eval/token`. Both `/api/eval/token` and `/api/auth/demo` are rate-limited; if `EVAL_SECRET` is configured on the server, pass `X-Eval-Secret: <secret>` to `/api/eval/token`.
+Returns `{"token": "..."}` (valid for 30 days by default via `MCP_TOKEN_TTL_SECONDS`). Also works directly against `https://aiopen-gwnx.onrender.com/api/eval/token`. `/api/eval/token` is intentionally public (no extra header or secret) for automated testing: it creates only new isolated users, is rate limited (`300/min`), and issues expiring tokens. `/api/auth/demo` is also rate limited (`30/min`). Orders above ₹2,000 require approval from a signed-in web session (with CSRF) via `/cart` or `POST /api/orders/approve-high-value` before `place_order` succeeds.
 
 ## Local Quickstart (SQLite Mode)
 
@@ -86,8 +86,9 @@ python3 eval.py --limit 25 --base-url https://aiopen-gwnx.onrender.com
 
 ### Eval Results (`openai/gpt-oss-120b` on Groq, 25 intents from `data/intents.json`)
 
-- **Local in-process baseline (`eval_logs/eval_20261226T155241Z.json`)**: `24/25 (96.0%)`, `2` passes needing clarification, `2` constraint violations (`repeated_clarification, no_previewed_cart` on intent 20; `0` safety violations), `2.92` avg tool calls, `48,821 ms` avg latency, `$0.0811` estimated cost.
-- **Live Vercel & Render runs**: Pending redeploy with updated environment variables and Task 9 eval checks.
+- **Local `/mcp` run (`eval_logs/eval_20261227T073625Z.json`)**: `25/25 (100.0%)`, `4` passes needing clarification, `0` constraint violations, `2.40` avg tool calls, `31,852 ms` avg latency, `297,030` input + `27,656` output (`19,518` reasoning) tokens, `$0.0653` estimated cost.
+- **Previous baseline (`eval_logs/eval_20261226T155241Z.json`)**: `24/25 (96.0%)`, `2` passes needing clarification, `2` constraint violations (`repeated_clarification, no_previewed_cart` on intent 20; `0` safety violations). Fixed by forcing tool action after 1 clarifying question and enforcing clear-constraint tool calls in `agent.py`.
+- **Live Vercel & Render runs**: Pending redeploy with latest commit.
 
 ## AI Usage Log
 

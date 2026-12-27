@@ -82,7 +82,7 @@ export default function LoginPage() {
       });
       setOtpStep(true);
       setResendCooldown(30);
-      setOtpHint("A 6-digit password reset code has been sent to your email.");
+      setOtpHint("If an account exists for that email, a 6-digit password reset code has been sent.");
     }
   };
 

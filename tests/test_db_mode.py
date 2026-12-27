@@ -38,32 +38,21 @@ def test_mcp_self_url_defaults_to_local_port(monkeypatch):
     assert server._mcp_self_url() == "https://aiopen-gwnx.onrender.com/mcp"
 
 
-def test_eval_token_and_demo_rate_limited_and_eval_secret(monkeypatch):
+def test_eval_token_and_demo_rate_limited(monkeypatch):
     from fastapi.testclient import TestClient
     import server
     client = TestClient(server.app)
 
-    # EVAL_SECRET enforcement
-    monkeypatch.setenv("EVAL_SECRET", "top-secret-eval")
-    assert client.post("/api/eval/token", json={"diet": "veg", "city": "Bengaluru"}).status_code == 401
-    assert client.post(
-        "/api/eval/token",
-        headers={"X-Eval-Secret": "wrong"},
-        json={"diet": "veg", "city": "Bengaluru"},
-    ).status_code == 401
-    ok = client.post(
-        "/api/eval/token",
-        headers={"X-Eval-Secret": "top-secret-eval"},
-        json={"diet": "veg", "city": "Bengaluru"},
-    )
+    # /api/eval/token works with no extra header or secret
+    ok = client.post("/api/eval/token", json={"diet": "veg", "allergens": [], "city": "Bengaluru", "budget": 500})
     assert ok.status_code == 200 and "token" in ok.json()
 
     # Rate limit on /api/eval/token and /api/auth/demo
     monkeypatch.setattr(server._eval_limiter, "max_requests", 2)
     server._eval_limiter._hits.clear()
-    assert client.post("/api/eval/token", headers={"X-Eval-Secret": "top-secret-eval"}, json={"diet": "veg", "city": "Bengaluru"}).status_code == 200
-    assert client.post("/api/eval/token", headers={"X-Eval-Secret": "top-secret-eval"}, json={"diet": "veg", "city": "Bengaluru"}).status_code == 200
-    assert client.post("/api/eval/token", headers={"X-Eval-Secret": "top-secret-eval"}, json={"diet": "veg", "city": "Bengaluru"}).status_code == 429
+    assert client.post("/api/eval/token", json={"diet": "veg", "city": "Bengaluru"}).status_code == 200
+    assert client.post("/api/eval/token", json={"diet": "veg", "city": "Bengaluru"}).status_code == 200
+    assert client.post("/api/eval/token", json={"diet": "veg", "city": "Bengaluru"}).status_code == 429
     server._eval_limiter._hits.clear()
 
     monkeypatch.setattr(server._demo_limiter, "max_requests", 1)
