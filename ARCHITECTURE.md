@@ -17,14 +17,39 @@
 
 ```mermaid
 flowchart LR
-    U[User / Browser] -->|HTTPS| V["Next.js 15 on Vercel<br/>https://aiopen-mu.vercel.app"]
-    V -->|Rewrites /api/* & /mcp| R["FastAPI + MCP Server on Render<br/>https://aiopen-gwnx.onrender.com"]
-    Ext[Claude / Cursor / MCP Inspector] -->|Streamable HTTP + Bearer| R
-    R -->|LangGraph StateGraph| A[Genie Agent - agent.py]
-    A -->|Streamable HTTP /mcp| R
-    A -->|OpenAI-compatible SSE| LLM[Groq / Gemini / OpenRouter]
-    R -->|HTTPS REST / SQL| DB[(Supabase Postgres)]
+    U[Browser] --> V[Next.js on Vercel]
+    X[Claude / Cursor / Inspector] -->|Bearer token| M
+    V -->|REST + SSE| API
+    subgraph R[Render service]
+        API[FastAPI] --> A[LangGraph agent]
+        A -->|tool calls| M[MCP /mcp]
+        API --> C[core.py guardrails]
+        M --> C
+    end
+    A --> LLM[Groq / Gemini / OpenRouter]
+    C --> DB[(Supabase Postgres)]
 ```
+
+---
+
+## 🔐 Order Safety Flow
+
+```mermaid
+sequenceDiagram
+    participant U as User
+    participant G as Genie / MCP client
+    participant S as Server
+    G->>S: preview_order
+    S->>S: Check allergens, diet, budget, open hours
+    S-->>G: confirmation_id (5 min, single use)
+    G->>U: Show preview
+    U->>G: yes
+    G->>S: place_order(confirmation_id)
+    S->>S: Claim ID, re-check cart hash
+    S-->>G: Order placed, or rejected
+```
+
+Orders above ₹2,000 also need approval from a signed-in web session. External MCP clients without elicitation are not forced to ask the user for smaller orders (see trade-off 3).
 
 ---
 
@@ -78,4 +103,4 @@ Catalog data is seeded from `data/restaurants.json` (120 restaurants across 6 ci
    - Restaurant `description` fields are stripped from all `core.py` responses (`dish()`, `restaurant_summary()`), so injected instructions never reach MCP tools, REST endpoints, or the LLM.
 
 6. **Rate limiting behind Vercel**
-   - Auth rate limiting uses the peer socket address (`request.client.host`) rather than trusting client-spoofable `X-Forwarded-For`, combined with target `email` so users behind a shared Vercel proxy do not exhaust each other's limits.
+   - Auth rate limiting uses the peer socket address (`request.client.host`) rather than trusting client-spoofable `X-Forwarded-For`, combined with target `email` so on email-based routes, users behind a shared proxy get separate limits. `/api/auth/demo` and `/api/eval/token` are keyed by peer IP only, so users behind the same proxy share a limit.

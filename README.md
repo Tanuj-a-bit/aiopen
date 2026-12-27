@@ -6,12 +6,18 @@
 
 [![Live Web](https://img.shields.io/badge/Live_App-Vercel-black?style=for-the-badge&logo=vercel)](https://aiopen-mu.vercel.app)
 [![Live API & MCP](https://img.shields.io/badge/Backend_%26_MCP-Render-46E3B7?style=for-the-badge&logo=render&logoColor=000)](https://aiopen-gwnx.onrender.com/api/health)
-[![Tests](https://img.shields.io/badge/Pytest-129_Passed-2ea44f?style=for-the-badge&logo=pytest&logoColor=white)](#tests--evals)
+[![Tests](https://github.com/Tanuj-a-bit/aiopen/actions/workflows/test.yml/badge.svg)](https://github.com/Tanuj-a-bit/aiopen/actions/workflows/test.yml)
 [![MCP](https://img.shields.io/badge/MCP-Streamable_HTTP-FF6B35?style=for-the-badge)](#exposed-mcp-tools)
 
 *120 restaurants · 3,000 dishes · 6 Indian cities (Bengaluru, Mumbai, Delhi, Hyderabad, Chennai, Pune)*
 
 </div>
+
+**Order food by chat, with safety rules enforced in code rather than in the prompt.**
+
+- Dishes with a listed or unverified allergen are blocked.
+- A hard spending limit ("under ₹300") blocks checkout.
+- Genie places an order only after you reply "yes"; above ₹2,000 also needs web approval.
 
 ---
 
@@ -38,6 +44,9 @@
 
 ## 🪪 Getting a Test Token (MCP & Eval Contract)
 
+<details>
+<summary>Show details</summary>
+
 ```bash
 curl -X POST https://aiopen-mu.vercel.app/api/eval/token \
   -H "Content-Type: application/json" \
@@ -49,15 +58,22 @@ curl -X POST https://aiopen-mu.vercel.app/api/eval/token \
 - `/api/eval/token` is intentionally public (no extra header or secret required) for automated testing: it creates only new isolated users, is rate-limited (`300/min`), and issues expiring tokens. `/api/auth/demo` is also rate-limited (`30/min`).
 - Orders above **₹2,000** require approval from a signed-in web session (with CSRF) via `/cart` or `POST /api/orders/approve-high-value` before `place_order` succeeds. An external MCP client without elicitation support cannot be forced by the server to obtain a user `"yes"` for orders of `₹2,000` or less.
 
+</details>
+
 ---
 
 ## 🧪 MCP Inspector Setup
+
+<details>
+<summary>Show details</summary>
 
 1. Run `npx @modelcontextprotocol/inspector`.
 2. Set **Transport Type** to **Streamable HTTP**.
 3. Set **URL** to `https://aiopen-mu.vercel.app/mcp` (or `https://aiopen-gwnx.onrender.com/mcp`).
 4. Add header: `Authorization: Bearer <token>`.
 5. Click **Connect**, run `tools/list`, and test `search_restaurants` → `add_to_cart` → `preview_order` → `place_order` → `track_order`.
+
+</details>
 
 ---
 
@@ -95,7 +111,8 @@ cp .env.example .env
 # 3. Run backend (defaults MCP_SELF_URL to http://localhost:${PORT:-8000}/mcp)
 LOCAL_SQLITE=1 uvicorn server:app --port 8000 --reload
 
-# 4. Run frontend (in web/)
+# 4. Run frontend (second terminal). Without this file it calls the production backend.
+echo "NEXT_PUBLIC_API_URL=http://localhost:8000" > web/.env.local
 cd web && npm install && npm run dev
 ```
 
@@ -104,6 +121,9 @@ cd web && npm install && npm run dev
 ---
 
 ## 📋 Feature Status
+
+<details>
+<summary>Show details</summary>
 
 | Requirement | Status | Highlights |
 |---|---|---|
@@ -119,6 +139,8 @@ cd web && npm install && npm run dev
 | **Bonus** Voice & Hinglish | Done | Web Speech API speech-in & speech-out (mute toggle, cancels TTS before mic starts, reads total aloud) + Hinglish ordering/edits/budget/allergies |
 | **Bonus** Time & Weather | Done | Open-Meteo weather (2s timeout, time-of-day fallback) powering the `"Suggested now"` row of safe, open dishes (`/api/suggestions`) |
 | **Bonus** Group Orders | Done | Expiring unguessable share links (`/group/[id]`) with per-member diet/allergen checks in `core.py` and host-only checkout |
+
+</details>
 
 ---
 
