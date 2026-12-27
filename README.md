@@ -49,8 +49,8 @@ All 8 tools expose typed Pydantic input and output schemas:
 | `get_menu` | Menu of one restaurant (`restaurant_id`), returning clear errors (`RESTAURANT_CLOSED`, `CITY_MISMATCH`, `UNKNOWN_RESTAURANT`) instead of empty lists when unavailable |
 | `add_to_cart` | Set dish quantity (`0` removes), persist request-level `avoid_allergens` / `exclude_allergens` and `max_total`, invalidate prior `confirmation_id`s |
 | `view_cart` | Show current cart items, total, `max_total`, `avoiding`, `over_budget`, and `eta_minutes` |
-| `preview_order` | Validate cart and return a single-use, 5-minute `confirmation_id`, fees, delivery address, expiry, and `budget_warning` |
-| `place_order` | Atomically claim `confirmation_id` via `DELETE ... RETURNING` and place order (uses MCP elicitation when supported, and requires web-session CSRF approval above ₹2,000) |
+| `preview_order` | Run preflight checks (`allergens`, `diet`, `budget`, `open`), compute SHA-256 `cart_hash`, and issue a single-use 5-minute `confirmation_id` only if all pass |
+| `place_order` | Atomically claim `confirmation_id`, re-run preflight + `cart_hash` verification, use MCP elicitation when supported, and require web-session CSRF approval above ₹2,000 |
 | `track_order` | Order status from the time-based simulator (`PLACED` → `ACCEPTED` → `PREPARING` → `OUT_FOR_DELIVERY` → `DELIVERED`, or `CANCELLED`) |
 | `cancel_order` | Cancel an order while `PLACED` or `ACCEPTED` (returns `CANCELLATION_NOT_ALLOWED` once `PREPARING` or later) |
 
@@ -73,7 +73,7 @@ All 8 tools expose typed Pydantic input and output schemas:
 
 ## Tests & Evals
 
-Run the automated test suite (`123 passed` locally with `DB_PATH=:memory:`):
+Run the automated test suite (`129 passed` locally with `DB_PATH=:memory:`):
 
 ```bash
 pytest -v

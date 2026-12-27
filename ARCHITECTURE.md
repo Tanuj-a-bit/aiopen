@@ -31,9 +31,24 @@ Seeded from `data/restaurants.json` (120 restaurants across 6 cities) and `data/
 - `orders`: `id`, `user_id`, `body`, `placed`, `cancelled` — status (`PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED`) derived from elapsed time.
 - `email_otps` & `oauth_states`: 10-minute signup/reset OTPs (5-attempt cap) and single-use PKCE/OAuth state.
 
-## Key Design Trade-offs
+## Key Design Decisions & Trade-offs
 
-1. **Web-session CSRF approval for >₹2,000 orders**: When `total > 2000`, `place_order` returns `SECOND_CONFIRMATION_REQUIRED` with a fresh `confirmation_id` (`second: true`, `second_approved: false`) and `approval_url` (`/cart?approve=<cid>`). An external MCP client cannot self-approve this second confirmation in-band; the user must approve it from a signed-in web session with CSRF (`POST /api/orders/approve-high-value` or the Approve button in `web/src/app/cart/page.tsx`) before `place_order` succeeds.
-2. **Profile `budget` only warns, while `max_total` blocks**: `profile.budget` sets `over_budget: true` and a `budget_warning` on `preview_order` so users are never silently hidden from higher-priced items they explicitly choose, whereas an order-level `max_total` (from `"under ₹300"`) is hard-enforced in `core.check()`.
-3. **Prompt-injection defense**: Restaurant `description` fields are stripped from all `core.py` responses (`dish()`, `restaurant_summary()`), so injected instructions in restaurant data never reach MCP tools, REST endpoints, or the LLM.
-4. **Rate limiting behind Vercel**: Auth rate limiting uses the peer socket address (`request.client.host`) rather than trusting client-spoofable `X-Forwarded-For`, combined with target `email` so users behind a shared Vercel proxy do not exhaust each other's limits.
+1. **Why `confirmation_id` lives in server code (not only in prompts)**:
+   - LLMs can hallucinate confirmation or be steered by prompt injections. `preview_order` computes a deterministic SHA-256 `cart_hash` (canonical JSON over `items`, `address`, `avoid`, `max_total`, `budget`, `diet`, `allergens`, `city`), runs `preflight_report()` (`allergens`, `diet`, `budget`, `open`), and stores a single-use, 5-minute `confirmation_id` in `confirmations` **only if all checks pass**.
+   - `place_order` atomically claims that `confirmation_id` (`DELETE ... RETURNING`), re-runs `preflight_report()`, and rejects stale, changed, or reused confirmations (`CART_CHANGED`, `INVALID_CONFIRMATION`).
+   - In Genie chat, `pending_confirmation(uid, chat_id)` binds the preview to that chat session and `gate_order()` blocks `place_order` unless the user's latest message is an explicit `"yes"`.
+
+2. **How Genie decides to ask vs. act**:
+   - **Closed-city short-circuit**: Before calling the LLM, `city_open_status(city)` checks whether any restaurant in the user's city is open; if none is open, Genie returns the next opening time immediately without asking clarifying questions.
+   - **Ask at most once (only when vague)**: Purely vague requests (e.g. `"something nice"`, `"make it two"` with an empty cart) allow `tool_choice="auto"` so the model can ask **one** clarifying question. Once a clarifying question exists in history (`prior_questions >= 1`), or when the user gives any clear constraint (`is_clear_request`: diet, dish, cuisine, budget, spice, ETA, allergens), `agent.py` forces `tool_choice="required"` so Genie searches, adds the best safe match, and previews immediately.
+   - **Browsing**: Explicit browse requests (`"show me options"`, `"suggest"`) return up to 3 safe choices with clickable cards and wait for selection.
+
+3. **Web-session CSRF approval for >₹2,000 orders (and non-elicitation MCP clients ≤₹2,000)**:
+   - For orders above `₹2,000`, `place_order` returns `SECOND_CONFIRMATION_REQUIRED` with `approval_url` (`/cart?approve=<cid>`). An external MCP client cannot self-approve in-band; the user must approve from a signed-in web session with CSRF (`POST /api/orders/approve-high-value`).
+   - For orders of `₹2,000` or less, MCP `place_order` uses `ctx.elicit()` when the client declares `ElicitationCapability`; however, an external MCP client that does **not** support elicitation can still call `preview_order` followed by `place_order` in one turn without an interactive prompt.
+
+4. **Profile `budget` warns, while `max_total` blocks**: `profile.budget` reports a `Warning:` in `checks.budget` (`over_budget: true`, `budget_warning`) so users are never blocked from higher-priced items they explicitly choose, whereas an order-level `max_total` (from `"under ₹300"`) fails `checks.budget` and blocks `preview_order` / `place_order`.
+
+5. **Prompt-injection defense**: Restaurant `description` fields are stripped from all `core.py` responses (`dish()`, `restaurant_summary()`), so injected instructions never reach MCP tools, REST endpoints, or the LLM.
+
+6. **Rate limiting behind Vercel**: Auth rate limiting uses the peer socket address (`request.client.host`) rather than trusting client-spoofable `X-Forwarded-For`, combined with target `email` so users behind a shared Vercel proxy do not exhaust each other's limits.
