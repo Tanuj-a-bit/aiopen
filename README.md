@@ -73,7 +73,7 @@ All 8 tools expose typed Pydantic input and output schemas:
 
 ## Tests & Evals
 
-Run the automated test suite (`119 passed` locally with `DB_PATH=:memory:`):
+Run the automated test suite (`120 passed` locally with `DB_PATH=:memory:`, commit `4fab7a8`):
 
 ```bash
 pytest -v
