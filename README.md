@@ -25,7 +25,11 @@ curl -X POST https://aiopen-mu.vercel.app/api/eval/token \
   -d '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}'
 ```
 
-Returns `{"token": "..."}` (valid for 30 days by default via `MCP_TOKEN_TTL_SECONDS`). Also works directly against `https://aiopen-gwnx.onrender.com/api/eval/token`.
+Returns `{"token": "..."}` (valid for 30 days by default via `MCP_TOKEN_TTL_SECONDS`). Also works directly against `https://aiopen-gwnx.onrender.com/api/eval/token`. Both `/api/eval/token` and `/api/auth/demo` are rate-limited; if `EVAL_SECRET` is configured on the server, pass `X-Eval-Secret: <secret>` to `/api/eval/token`.
+
+## Local Quickstart (SQLite Mode)
+
+By default, `core.py` requires `SUPABASE_URL` + `SUPABASE_SECRET_KEY` (or `DATABASE_URL`) so production never silently falls back to SQLite. For local development without a remote database, set `LOCAL_SQLITE=1` (uses `twiggy.db` or `DB_PATH`). `MCP_SELF_URL` defaults locally to `http://localhost:${PORT:-8000}/mcp` and must be set explicitly to `https://aiopen-gwnx.onrender.com/mcp` on Render.
 
 ## MCP Inspector Setup
 
@@ -67,7 +71,7 @@ All 8 tools expose typed Pydantic input and output schemas:
 
 ## Tests & Evals
 
-Run the automated test suite (`80 passed` locally with `DB_PATH=:memory:`):
+Run the automated test suite (`111 passed` locally with `DB_PATH=:memory:`):
 
 ```bash
 pytest -v

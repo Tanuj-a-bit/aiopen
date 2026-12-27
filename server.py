@@ -219,8 +219,8 @@ async def security_and_mcp_auth(request: Request, call_next):
         response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
     return response
 
-_eval_limiter = auth_oidc.RateLimiter(max_requests=30, window_seconds=60)
-_demo_limiter = auth_oidc.RateLimiter(max_requests=10, window_seconds=60)
+_eval_limiter = auth_oidc.RateLimiter(max_requests=300, window_seconds=60)
+_demo_limiter = auth_oidc.RateLimiter(max_requests=30, window_seconds=60)
 
 
 @app.post("/api/eval/token")
